@@ -1,4 +1,4 @@
-//! Popup menus for containers (and, later, items).
+//! Popup menus for containers and items.
 use windows::core::{Result, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -64,4 +64,25 @@ pub fn container_menu(owner: HWND, pt: POINT) -> Result<u32> {
             Some((CMD_NEW, "New container", true)),
         ],
     )
+}
+
+pub const CMD_OPEN: u32 = 110;
+pub const CMD_RUNAS: u32 = 111;
+pub const CMD_LOCATION: u32 = 112;
+pub const CMD_PROPERTIES: u32 = 113;
+pub const CMD_REMOVE: u32 = 114;
+
+/// Item menu. "Remove from container" drops only the reference; the file stays where it is.
+pub fn item_menu(owner: HWND, pt: POINT, runas: bool, is_path: bool) -> Result<u32> {
+    let mut entries: Vec<Entry> = vec![Some((CMD_OPEN, "&Open", true))];
+    if runas {
+        entries.push(Some((CMD_RUNAS, "Run as &administrator", true)));
+    }
+    if is_path {
+        entries.push(Some((CMD_LOCATION, "Open file &location", true)));
+        entries.push(Some((CMD_PROPERTIES, "P&roperties", true)));
+    }
+    entries.push(None);
+    entries.push(Some((CMD_REMOVE, "Re&move from container", true)));
+    popup(owner, pt, &entries)
 }

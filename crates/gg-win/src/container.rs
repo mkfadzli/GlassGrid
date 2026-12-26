@@ -38,7 +38,6 @@ pub struct ContainerSpec {
     /// Host mode the current window was created for.
     pub created_as: Option<HostKind>,
     /// Vertical scroll offset of the item grid, physical px.
-    #[allow(dead_code)] // used by item scrolling (Phase 2 Task 6)
     pub scroll: i32,
 }
 
@@ -141,12 +140,12 @@ pub fn id_of(hwnd: HWND) -> Option<u64> {
     win_data(hwnd).map(|w| w.id)
 }
 
-fn item_grid(hwnd: HWND) -> gg_core::ItemGrid {
+pub fn item_grid_of(hwnd: HWND) -> gg_core::ItemGrid {
     let r = screen_rect(hwnd);
     crate::items::grid_for((r.w, r.h), Metrics::for_dpi(dpi_of(hwnd)).item_metrics())
 }
 
-fn scroll_of(a: &App, id: u64) -> i32 {
+pub fn scroll_of(a: &App, id: u64) -> i32 {
     a.containers
         .borrow()
         .iter()
@@ -161,7 +160,7 @@ pub fn insert_index_at(hwnd: HWND, pt: (i32, i32)) -> usize {
     };
     let r = screen_rect(hwnd);
     let n = crate::items::item_count(&a, id);
-    item_grid(hwnd).insert_index(n, pt.0 - r.x, pt.1 - r.y, scroll_of(&a, id))
+    item_grid_of(hwnd).insert_index(n, pt.0 - r.x, pt.1 - r.y, scroll_of(&a, id))
 }
 
 /// Show (screen point) or hide (`None`) the insertion marker; redraws only when it moves.
@@ -171,6 +170,12 @@ pub fn set_drop_marker(hwnd: HWND, pt: Option<(i32, i32)>) {
         if wd.marker.replace(idx) != idx {
             render(hwnd);
         }
+    }
+}
+
+pub fn set_scroll(a: &App, id: u64, scroll: i32) {
+    if let Some(c) = a.containers.borrow_mut().iter_mut().find(|c| c.id == id) {
+        c.scroll = scroll;
     }
 }
 
@@ -224,6 +229,8 @@ fn screen_rect(hwnd: HWND) -> Rect {
 pub fn register_class(hinst: HINSTANCE) -> Result<()> {
     let wc = WNDCLASSEXW {
         cbSize: size_of::<WNDCLASSEXW>() as u32,
+        // Double-clicks open items.
+        style: CS_DBLCLKS,
         lpfnWndProc: Some(proc_),
         hInstance: hinst,
         // SAFETY: stock cursor.
@@ -524,6 +531,7 @@ fn render(hwnd: HWND) {
             })
         })
         .unwrap_or_default();
+    let hovered = crate::interact::hovered(hwnd);
     let icon_px = (crate::render::items::ICON_DIP * m.scale).round() as u32;
     let (icons, missing): (Vec<_>, Vec<bool>) = {
         let mut st = a.icon_state.borrow_mut();
@@ -538,13 +546,14 @@ fn render(hwnd: HWND) {
     let views: Vec<crate::render::items::ItemView> = items
         .iter()
         .zip(icons.iter().zip(&missing))
+        .enumerate()
         .map(
-            |((cell, label, _, _), (icon, dim))| crate::render::items::ItemView {
+            |(i, ((cell, label, _, _), (icon, dim)))| crate::render::items::ItemView {
                 cell: *cell,
                 label,
                 icon: icon.as_ref(),
                 dim: *dim,
-                hover: false,
+                hover: hovered == Some(i),
             },
         )
         .collect();
@@ -806,6 +815,7 @@ extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
                 on_context_menu(hwnd, lp);
                 LRESULT(0)
             }
+            WM_RBUTTONUP if crate::interact::on_right_up(hwnd, lp) => LRESULT(0),
             WM_RBUTTONUP => {
                 let mut pt = [POINT {
                     x: (lp.0 & 0xFFFF) as i16 as i32,
@@ -817,6 +827,34 @@ extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
                 LRESULT(0)
             }
             WM_NCRBUTTONDOWN | WM_RBUTTONDOWN | WM_CONTEXTMENU => LRESULT(0),
+            WM_MOUSEMOVE => {
+                crate::interact::on_mouse_move(hwnd, lp);
+                LRESULT(0)
+            }
+            windows::Win32::UI::Controls::WM_MOUSELEAVE => {
+                crate::interact::on_mouse_leave(hwnd);
+                LRESULT(0)
+            }
+            WM_LBUTTONDOWN => {
+                crate::interact::on_left_down(hwnd, lp);
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                crate::interact::on_left_up(hwnd, wp, lp);
+                LRESULT(0)
+            }
+            WM_LBUTTONDBLCLK => {
+                crate::interact::on_double_click(hwnd, lp);
+                LRESULT(0)
+            }
+            WM_CAPTURECHANGED => {
+                crate::drag::cancel();
+                LRESULT(0)
+            }
+            WM_MOUSEWHEEL => {
+                crate::interact::on_wheel(hwnd, wp);
+                LRESULT(0)
+            }
             WM_ERASEBKGND => LRESULT(1),
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();

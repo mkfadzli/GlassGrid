@@ -173,6 +173,90 @@ pub fn add_dropped(
     added
 }
 
+/// Move item `from` to insert position `to` inside container `id`.
+pub fn reorder(a: &App, id: u64, from: usize, to: usize) {
+    let changed = {
+        let mut cfg = a.config.borrow_mut();
+        let Some(c) = cfg.container_mut(id) else {
+            return;
+        };
+        let moved = gg_core::move_within(&c.items, from, to);
+        let changed = moved.iter().map(|i| i.id).ne(c.items.iter().map(|i| i.id));
+        c.items = moved;
+        changed
+    };
+    if changed {
+        a.mark_dirty();
+    }
+}
+
+/// Move (or with `copy`, duplicate) item `index` of container `from` into container `to` at
+/// `at`. A reference already present in `to` is not added twice; a move still removes it from
+/// `from`. A moved item keeps its id (and so its label and cached icon).
+pub fn transfer(a: &App, from: u64, index: usize, to: u64, at: usize, copy: bool) {
+    let changed = {
+        let mut cfg = a.config.borrow_mut();
+        let Some(item) = cfg
+            .container(from)
+            .and_then(|c| c.items.get(index))
+            .cloned()
+        else {
+            return;
+        };
+        let mut next = cfg.next_id;
+        let Some(dst) = cfg.container_mut(to) else {
+            return;
+        };
+        let (mut list, added) = add_targets(&dst.items, vec![item.target.clone()], at, || {
+            next += 1;
+            next - 1
+        });
+        if added == 1 {
+            if let Some(new) = list.iter_mut().find(|i| i.target.same_as(&item.target)) {
+                // A copy gets a fresh id but the same label; a move keeps the original item.
+                *new = if copy {
+                    gg_core::ItemRef {
+                        id: new.id,
+                        ..item.clone()
+                    }
+                } else {
+                    item.clone()
+                };
+            }
+        }
+        dst.items = list;
+        if copy {
+            cfg.next_id = next;
+        } else if let Some(src) = cfg.container_mut(from) {
+            src.items.remove(index);
+        }
+        added == 1 || !copy
+    };
+    if changed {
+        a.mark_dirty();
+    }
+}
+
+/// Take item `index` out of container `id` (the reference only).
+pub fn remove(a: &App, id: u64, index: usize) {
+    let removed = {
+        let mut cfg = a.config.borrow_mut();
+        let Some(c) = cfg.container_mut(id) else {
+            return;
+        };
+        (index < c.items.len()).then(|| c.items.remove(index))
+    };
+    if let Some(it) = removed {
+        log::info!("container {id}: item {} removed (reference only)", it.id);
+        a.mark_dirty();
+    }
+}
+
+/// The item at `index` of container `id`, cloned (no borrow escapes).
+pub fn item_at(a: &App, id: u64, index: usize) -> Option<gg_core::ItemRef> {
+    a.config.borrow().container(id)?.items.get(index).cloned()
+}
+
 pub fn item_count(a: &App, id: u64) -> usize {
     a.config.borrow().container(id).map_or(0, |c| c.items.len())
 }
