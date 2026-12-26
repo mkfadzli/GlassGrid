@@ -29,6 +29,8 @@ The executable is `target\release\glassgrid.exe` (unsigned).
 ```
 
 - Drag a container by its title to move it; drag an edge or corner to resize (snaps to the icon grid; hold **Shift** for free size).
+- Containers show icons only; hover an icon to see its name. The box height sets the icon size (5 rows fit;
+  24–128 DIP); a wider box shows more columns.
 - Drop shortcuts, files or folders from Explorer onto a container. GlassGrid stores **references only**: the
   originals are never moved, copied or deleted, and nothing dropped is opened automatically.
 - Double-click an item to open it; right-click for Open, Run as administrator, Open file location, Properties and
