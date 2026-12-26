@@ -18,6 +18,7 @@ mod probe;
 mod render;
 mod startup;
 mod store;
+mod tooltip;
 mod tray;
 mod util;
 mod wallpaper;

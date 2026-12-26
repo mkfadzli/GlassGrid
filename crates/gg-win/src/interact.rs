@@ -8,7 +8,7 @@ use windows::Win32::System::SystemServices::{MK_CONTROL, MK_LBUTTON};
 use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 
 use crate::app::{app, App};
-use crate::{container, drag, items, launch, menu, tray};
+use crate::{container, drag, items, launch, menu, tooltip, tray};
 
 thread_local! {
     /// (window, item index) under the mouse; only one container can be hovered at a time.
@@ -54,10 +54,38 @@ fn set_hover(hwnd: HWND, idx: Option<usize>) {
     let old = HOVER.with(|h| h.replace(new));
     if old != new {
         if let Some((w, _)) = old.filter(|(w, _)| *w != hwnd.0 as isize) {
-            container::render_now(HWND(w as *mut _));
+            let w = HWND(w as *mut _);
+            tooltip::set(w, None);
+            container::render_now(w);
         }
+        tooltip::set(hwnd, idx.and_then(|i| tip_for(hwnd, i)));
         container::render_now(hwnd);
     }
+}
+
+/// Tooltip for item `i`: its cell (client px) and its name, marked when the target is gone.
+fn tip_for(hwnd: HWND, i: usize) -> Option<(gg_core::Rect, String)> {
+    let a = app()?;
+    let id = container::id_of(hwnd)?;
+    let (item_id, label) = {
+        let cfg = a.config.try_borrow().ok()?;
+        let it = cfg.container(id)?.items.get(i)?;
+        (
+            it.id,
+            items::label_for(&a, it.id, it.label.as_deref(), &it.target),
+        )
+    };
+    let missing = a
+        .icon_state
+        .try_borrow()
+        .is_ok_and(|s| s.is_missing(item_id));
+    let text = if missing {
+        format!("{label} (not found)")
+    } else {
+        label
+    };
+    let cell = container::item_grid_of(hwnd).cell_rect(i, container::scroll_of(&a, id));
+    Some((cell, text))
 }
 
 pub fn on_mouse_move(hwnd: HWND, wp: WPARAM, lp: LPARAM) {
@@ -86,6 +114,7 @@ pub fn on_mouse_leave(hwnd: HWND) {
 }
 
 pub fn on_left_down(hwnd: HWND, lp: LPARAM) {
+    tooltip::pop(hwnd);
     let p = client_pt(lp);
     match item_at(hwnd, p) {
         Some((_, i)) => drag::begin(hwnd, i, to_screen(hwnd, p)),
@@ -181,6 +210,7 @@ pub fn on_wheel(hwnd: HWND, wp: WPARAM) {
     let old = container::scroll_of(&a, id);
     let new = clamp_scroll(old - delta * g.cell_h / 120, max);
     if new != old {
+        tooltip::pop(hwnd);
         container::set_scroll(&a, id, new);
         set_hover(hwnd, None);
         container::render_now(hwnd);
