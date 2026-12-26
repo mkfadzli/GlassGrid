@@ -6,7 +6,9 @@ use gg_core::{clamp_to_work_areas, grid_dims, snap_size, BlurKind, GridSpec, Rec
 use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
-use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, MapWindowPoints, PAINTSTRUCT};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, CreateRoundRectRgn, EndPaint, MapWindowPoints, SetWindowRgn, PAINTSTRUCT,
+};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -50,6 +52,8 @@ struct Win {
     target: RefCell<Option<WindowTarget>>,
     fonts: RefCell<Option<Fonts>>,
     in_size_move: Cell<bool>,
+    /// Size the clip region was built for (attached mode only).
+    region_size: Cell<(i32, i32)>,
 }
 
 #[derive(Clone, Copy)]
@@ -138,6 +142,7 @@ fn create(a: &App, spec: &ContainerSpec) -> Result<HWND> {
         target: RefCell::new(None),
         fonts: RefCell::new(None),
         in_size_move: Cell::new(false),
+        region_size: Cell::new((0, 0)),
     }));
     let attached = a.host.get() == HostKind::Attached;
     let (style, ex, parent) = match (attached, a.desktop.get()) {
@@ -319,6 +324,9 @@ fn render(hwnd: HWND) {
         log::error!("resize failed: {e}");
         return;
     }
+    if a.host.get() == HostKind::Attached && wd.region_size.replace((sr.w, sr.h)) != (sr.w, sr.h) {
+        clip_to_glass(hwnd, sr, m);
+    }
     let glass_w = sr.w - 2 * m.margin;
     let glass_h = sr.h - 2 * m.margin;
     let (cols, rows) = grid_dims(glass_w, glass_h, &m.grid());
@@ -349,6 +357,26 @@ fn render(hwnd: HWND) {
     .and_then(|_| t.present());
     if let Err(e) = r {
         log::error!("render of container {} failed: {e}", wd.id);
+    }
+}
+
+/// Child windows are not alpha-composited over their parent, so the transparent shadow margin
+/// would show as black. Clip attached containers to the rounded glass shape instead.
+fn clip_to_glass(hwnd: HWND, sr: Rect, m: Metrics) {
+    let d = (GlassStyle::frosted_dark().radius_dip * 2.0 * m.scale).round() as i32;
+    // SAFETY: the region is handed to the system on success (SetWindowRgn takes ownership).
+    unsafe {
+        let rgn = CreateRoundRectRgn(
+            m.margin,
+            m.margin,
+            sr.w - m.margin + 1,
+            sr.h - m.margin + 1,
+            d,
+            d,
+        );
+        if SetWindowRgn(hwnd, Some(rgn), true) == 0 {
+            log::warn!("SetWindowRgn failed for attached container");
+        }
     }
 }
 

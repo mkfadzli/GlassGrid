@@ -32,7 +32,13 @@ pub struct Gpu {
 
 fn create_d3d() -> Result<ID3D11Device> {
     let mut last = None;
-    for driver in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {
+    // GG_FORCE_WARP=1 selects the software rasterizer (diagnostics / memory comparison).
+    let drivers: &[_] = if std::env::var_os("GG_FORCE_WARP").is_some() {
+        &[D3D_DRIVER_TYPE_WARP]
+    } else {
+        &[D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP]
+    };
+    for &driver in drivers {
         let mut dev = None;
         // SAFETY: out-pointer is valid; default adapter.
         let r = unsafe {

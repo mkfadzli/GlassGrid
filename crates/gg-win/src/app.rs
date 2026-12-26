@@ -48,7 +48,13 @@ impl Options {
                 Some(("--host", "attached")) => o.host = HostKind::Attached,
                 Some(("--host", _)) => o.host = HostKind::Bottom,
                 Some(("--blur", "none")) => o.blur = BlurKind::None,
-                Some(("--blur", "acrylic")) => o.blur = BlurKind::Acrylic,
+                Some(("--blur", "acrylic")) => {
+                    // Phase 1 finding: DWM acrylic is not rendered on never-active windows.
+                    log::warn!(
+                        "--blur=acrylic is unsupported for containers; using wallpaper blur"
+                    );
+                    o.blur = BlurKind::Wallpaper;
+                }
                 Some(("--blur", _)) => o.blur = BlurKind::Wallpaper,
                 Some(("--containers", n)) => o.containers = n.parse().unwrap_or(3).clamp(1, 64),
                 None if a == "--probe-acrylic" => o.probe_acrylic = true,
@@ -127,6 +133,9 @@ impl App {
         };
         self.blur_kind
             .set(gg_core::choose_blur_source(self.opts.blur, available));
+        // Release D2D's cached intermediates (decoder output, effect buffers) used while building.
+        // SAFETY: valid device; 0 = release everything not in use.
+        unsafe { self.gpu.d2d.ClearResources(0) };
         log::info!(
             "blur source={:?} rebuild_ms={}",
             self.blur_kind.get(),
