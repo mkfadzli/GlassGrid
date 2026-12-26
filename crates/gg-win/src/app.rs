@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gg_core::{BlurKind, Config, ContainerCfg, HostMode, Rect, RendererMode};
-use windows::core::{w, Result};
+use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Foundation::{
     GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM,
 };
@@ -406,11 +406,27 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
     }
 }
 
+/// The single-instance lock. A scratch data folder (`GG_DATA_DIR`, tests) gets its own lock so a
+/// test instance can run next to the user's normal one; a normal launch always uses the plain name.
+fn instance_lock_name() -> String {
+    use std::hash::{Hash, Hasher};
+    let base = "Local\\GlassGrid.SingleInstance";
+    match std::env::var_os("GG_DATA_DIR") {
+        Some(d) => {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            d.hash(&mut h);
+            format!("{base}.{:016x}", h.finish())
+        }
+        None => base.to_string(),
+    }
+}
+
 /// Returns false when another instance already runs (it was notified).
 fn claim_single_instance() -> bool {
     // SAFETY: named mutex; handle intentionally kept for process lifetime.
     unsafe {
-        let _m = CreateMutexW(None, true, w!("Local\\GlassGrid.SingleInstance"));
+        let name: Vec<u16> = instance_lock_name().encode_utf16().chain([0]).collect();
+        let _m = CreateMutexW(None, true, PCWSTR(name.as_ptr()));
         if GetLastError() == ERROR_ALREADY_EXISTS {
             if let Ok(h) = FindWindowW(MAIN_CLASS, None) {
                 let _ = PostMessageW(Some(h), WM_APP_SECOND_INSTANCE, WPARAM(0), LPARAM(0));

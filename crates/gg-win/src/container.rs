@@ -2,7 +2,10 @@
 //! z-order pinning (standard host) or desktop parenting (experimental host), and rendering.
 use std::cell::{Cell, RefCell};
 
-use gg_core::{clamp_to_work_areas, snap_size, BlurKind, GridSpec, Rect};
+use gg_core::{
+    cell_for_icon, clamp_to_work_areas, icon_for_height, snap_auto_size, BlurKind, Rect, AUTO_ROWS,
+    ICON_MIN_DIP,
+};
 use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
@@ -26,8 +29,8 @@ const CLASS: PCWSTR = w!("GlassGridContainer");
 const MARGIN_DIP: f32 = 10.0; // transparent band for shadow + resize grip
 const GRIP_DIP: f32 = 5.0; // resize zone extends this far inside the glass edge
 const TITLE_DIP: f32 = 32.0;
-const CELL_W_DIP: f32 = 80.0;
-const CELL_H_DIP: f32 = 90.0;
+/// Icon size (DIP) a new container is made for (5 rows of these).
+const NEW_ICON_DIP: u32 = 28;
 const PADDING_DIP: f32 = 8.0;
 
 /// Runtime state of a container's window. Title, rect and items live in `App.config`.
@@ -56,7 +59,6 @@ struct Fonts {
     dpi: u32,
     title: IDWriteTextFormat,
     body: IDWriteTextFormat,
-    label: IDWriteTextFormat,
     hint: IDWriteTextFormat,
 }
 
@@ -92,40 +94,53 @@ impl Metrics {
             title: px(TITLE_DIP),
         }
     }
-    fn item_metrics(&self) -> crate::items::GridMetrics {
-        let g = self.grid();
+    fn px(&self, dip: f32) -> i32 {
+        (dip * self.scale).round() as i32
+    }
+    /// Window pixels around the content area: (horizontal, vertical) totals.
+    fn chrome(&self) -> (i32, i32) {
+        let pad = self.px(PADDING_DIP);
+        (
+            2 * self.margin + 2 * pad,
+            2 * self.margin + self.title + 2 * pad,
+        )
+    }
+    /// Icon size (DIP) for a window of this size: 5 rows fit the content height.
+    fn icon_dip(&self, size: (i32, i32)) -> u32 {
+        icon_for_height((size.1 - self.chrome().1) as f32 / self.scale)
+    }
+    fn item_metrics(&self, size: (i32, i32)) -> crate::items::GridMetrics {
+        let cell = self.px(cell_for_icon(self.icon_dip(size)));
         crate::items::GridMetrics {
             margin: self.margin,
             title: self.title,
-            padding: g.padding,
-            cell_w: g.cell_w,
-            cell_h: g.cell_h,
+            padding: self.px(PADDING_DIP),
+            cell_w: cell,
+            cell_h: cell,
         }
     }
-    fn grid(&self) -> GridSpec {
-        let px = |d: f32| (d * self.scale).round() as i32;
-        GridSpec {
-            cell_w: px(CELL_W_DIP),
-            cell_h: px(CELL_H_DIP),
-            padding: px(PADDING_DIP),
-            title_h: self.title,
-        }
+    /// Smallest window: one cell of the smallest icon.
+    fn min_window(&self) -> (i32, i32) {
+        let cell = self.px(cell_for_icon(ICON_MIN_DIP));
+        let (cw, ch) = self.chrome();
+        (cell + cw, cell + ch)
     }
 }
 
-/// Window size (including the shadow margin) for a grid of `cols` × `rows` cells.
-pub fn size_for_cells(dpi: u32, cols: u32, rows: u32) -> (i32, i32) {
+/// Window size (including the shadow margin) for `cols` columns × 5 rows of new-container icons.
+pub fn size_for_cells(dpi: u32, cols: u32) -> (i32, i32) {
     let m = Metrics::for_dpi(dpi);
-    let g = m.grid();
+    let cell = cell_for_icon(NEW_ICON_DIP);
+    let (cw, ch) = m.chrome();
     (
-        g.cell_w * cols as i32 + 2 * g.padding + 2 * m.margin,
-        g.cell_h * rows as i32 + 2 * g.padding + g.title_h + 2 * m.margin,
+        m.px(cell * cols as f32) + cw,
+        m.px(cell * AUTO_ROWS as f32) + ch,
     )
 }
 
 /// Smallest window size (one cell), for validating saved layouts.
 pub fn min_size_px(dpi: u32) -> (i32, i32) {
-    size_for_cells(dpi, 1, 1)
+    Metrics::for_dpi(dpi).min_window()
 }
 
 pub fn find_hwnd(a: &App, id: u64) -> Option<HWND> {
@@ -142,7 +157,8 @@ pub fn id_of(hwnd: HWND) -> Option<u64> {
 
 pub fn item_grid_of(hwnd: HWND) -> gg_core::ItemGrid {
     let r = screen_rect(hwnd);
-    crate::items::grid_for((r.w, r.h), Metrics::for_dpi(dpi_of(hwnd)).item_metrics())
+    let size = (r.w, r.h);
+    crate::items::grid_for(size, Metrics::for_dpi(dpi_of(hwnd)).item_metrics(size))
 }
 
 pub fn scroll_of(a: &App, id: u64) -> i32 {
@@ -475,7 +491,6 @@ fn render(hwnd: HWND) {
                 dpi,
                 title: gpu.text_format(13.0 * m.scale, true)?,
                 body: gpu.text_format(12.0 * m.scale, false)?,
-                label: gpu.wrapped_format(11.5 * m.scale, false)?,
                 hint: gpu.wrapped_format(12.0 * m.scale, true)?,
             })
         })();
@@ -510,7 +525,7 @@ fn render(hwnd: HWND) {
         return;
     }
     let title = wd.title.borrow().clone();
-    let grid = crate::items::grid_for((sr.w, sr.h), m.item_metrics());
+    let grid = crate::items::grid_for((sr.w, sr.h), m.item_metrics((sr.w, sr.h)));
     let scroll = scroll_of(&a, wd.id);
     // Labels, icons and state resolved before drawing (no layout borrow is held while presenting).
     let items: Vec<(Rect, String, u64, gg_core::ItemTarget)> = a
@@ -532,7 +547,7 @@ fn render(hwnd: HWND) {
         })
         .unwrap_or_default();
     let hovered = crate::interact::hovered(hwnd);
-    let icon_px = (crate::render::items::ICON_DIP * m.scale).round() as u32;
+    let icon_px = m.px(m.icon_dip((sr.w, sr.h)) as f32) as u32;
     let (icons, missing): (Vec<_>, Vec<bool>) = {
         let mut st = a.icon_state.borrow_mut();
         items
@@ -548,9 +563,8 @@ fn render(hwnd: HWND) {
         .zip(icons.iter().zip(&missing))
         .enumerate()
         .map(
-            |(i, ((cell, label, _, _), (icon, dim)))| crate::render::items::ItemView {
+            |(i, ((cell, _, _, _), (icon, dim)))| crate::render::items::ItemView {
                 cell: *cell,
-                label,
                 icon: icon.as_ref(),
                 dim: *dim,
                 hover: hovered == Some(i),
@@ -567,6 +581,7 @@ fn render(hwnd: HWND) {
         marker,
         empty_hint: Some("Drag shortcuts, files or folders here"),
         scale: m.scale,
+        icon: icon_px as f32,
     };
     let body = String::new();
     let frame = Frame {
@@ -588,7 +603,7 @@ fn render(hwnd: HWND) {
         slice,
         &f.title,
         &f.body,
-        &|dc| crate::render::items::draw(dc, &items_frame, &f.label, &f.hint),
+        &|dc| crate::render::items::draw(dc, &items_frame, &f.hint),
     )
     .and_then(|_| t.present());
     if let Err(e) = r {
@@ -698,13 +713,17 @@ fn on_sizing(hwnd: HWND, edge: u32, r: &mut RECT) {
     let m = Metrics::for_dpi(dpi_of(hwnd));
     // SAFETY: simple key state query.
     let free = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
-    let (gw, gh) = snap_size(
-        r.right - r.left - 2 * m.margin,
-        r.bottom - r.top - 2 * m.margin,
-        &m.grid(),
-        !free,
-    );
-    let (w, h) = (gw + 2 * m.margin, gh + 2 * m.margin);
+    let (cw, ch) = m.chrome();
+    let (min_w, min_h) = m.min_window();
+    let (w, h) = if free {
+        ((r.right - r.left).max(min_w), (r.bottom - r.top).max(min_h))
+    } else {
+        let (sw, sh) = snap_auto_size(
+            (r.right - r.left - cw) as f32 / m.scale,
+            (r.bottom - r.top - ch) as f32 / m.scale,
+        );
+        (m.px(sw) + cw, m.px(sh) + ch)
+    };
     match edge {
         WMSZ_LEFT | WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT => r.left = r.right - w,
         _ => r.right = r.left + w,
@@ -748,11 +767,8 @@ extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
             WM_GETMINMAXINFO => {
                 let mm = &mut *(lp.0 as *mut MINMAXINFO);
                 let m = Metrics::for_dpi(dpi_of(hwnd));
-                let (w, h) = m.grid().min_size();
-                mm.ptMinTrackSize = POINT {
-                    x: w + 2 * m.margin,
-                    y: h + 2 * m.margin,
-                };
+                let (w, h) = m.min_window();
+                mm.ptMinTrackSize = POINT { x: w, y: h };
                 LRESULT(0)
             }
             WM_SIZING => {
@@ -772,6 +788,12 @@ extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
                 if let Some(a) = app() {
                     let r = clamp_one(&a, hwnd);
                     remember_rect(&a, hwnd, r);
+                    // The cell size may have changed: keep the scroll offset reachable.
+                    if let Some(id) = id_of(hwnd) {
+                        let max = item_grid_of(hwnd).max_scroll(crate::items::item_count(&a, id));
+                        set_scroll(&a, id, scroll_of(&a, id).min(max));
+                    }
+                    render(hwnd);
                     log::info!(
                         "container {} now at {r:?}",
                         win_data(hwnd).map_or(0, |w| w.id)

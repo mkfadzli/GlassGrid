@@ -18,8 +18,7 @@ use crate::{dialog, util};
 pub const TIMER_SAVE: usize = 3;
 const SAVE_DELAY_MS: u32 = 500;
 const CASCADE_DIP: i32 = 32;
-const NEW_COLS: u32 = 4;
-const NEW_ROWS: u32 = 2;
+const NEW_COLS: u32 = 8;
 const MAX_TITLE: u32 = 64;
 
 impl App {
@@ -80,7 +79,7 @@ impl App {
             .copied()
             .unwrap_or(Rect::new(0, 0, 1920, 1040));
         let dpi = util::system_dpi();
-        let (w, h) = container::size_for_cells(dpi, NEW_COLS, NEW_ROWS);
+        let (w, h) = container::size_for_cells(dpi, NEW_COLS);
         let step = CASCADE_DIP * dpi as i32 / 96;
         let n = self.config.borrow().containers.len() as i32;
         let span_x = (wa.w - w).max(step);

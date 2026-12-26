@@ -1,4 +1,4 @@
-//! Draws container items: icon (or placeholder), two-line label, hover and drop marker.
+//! Draws container items: icon only (or placeholder), hover and drop marker. Names are in tooltips.
 use gg_core::Rect;
 use windows::core::Result;
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
@@ -8,14 +8,9 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::{IDWriteTextFormat, DWRITE_MEASURING_MODE_NATURAL};
 
-pub const ICON_DIP: f32 = 48.0;
-const ICON_TOP_DIP: f32 = 6.0;
-const LABEL_GAP_DIP: f32 = 4.0;
-
 pub struct ItemView<'a> {
     /// Cell rectangle in window pixels (already scrolled).
     pub cell: Rect,
-    pub label: &'a str,
     pub icon: Option<&'a ID2D1Bitmap1>,
     /// Target missing (deleted file, unplugged drive): drawn faded.
     pub dim: bool,
@@ -31,6 +26,8 @@ pub struct ItemsFrame<'a> {
     /// Shown when the container is empty.
     pub empty_hint: Option<&'a str>,
     pub scale: f32,
+    /// Icon edge (px), centred in each cell.
+    pub icon: f32,
 }
 
 fn color(r: f32, g: f32, b: f32, a: f32) -> D2D1_COLOR_F {
@@ -85,12 +82,7 @@ fn draw_text(
 }
 
 /// Draw the item layer. Must be called between BeginDraw and EndDraw.
-pub fn draw(
-    dc: &ID2D1DeviceContext,
-    f: &ItemsFrame,
-    label_fmt: &IDWriteTextFormat,
-    hint_fmt: &IDWriteTextFormat,
-) -> Result<()> {
+pub fn draw(dc: &ID2D1DeviceContext, f: &ItemsFrame, hint_fmt: &IDWriteTextFormat) -> Result<()> {
     let s = f.scale;
     // SAFETY: inside BeginDraw; the clip is pushed and popped within this function.
     unsafe {
@@ -118,9 +110,9 @@ pub fn draw(
                         &hover,
                     );
                 }
-                let icon = (ICON_DIP * s).round();
+                let icon = f.icon;
                 let ix = (l + (c.w as f32 - icon) / 2.0).round();
-                let iy = (t + ICON_TOP_DIP * s).round();
+                let iy = (t + (c.h as f32 - icon) / 2.0).round();
                 let dest = rf(ix, iy, ix + icon, iy + icon);
                 let alpha = if v.dim { 0.45 } else { 1.0 };
                 match v.icon {
@@ -148,13 +140,6 @@ pub fn draw(
                         &placeholder,
                     ),
                 }
-                let label = rf(
-                    l + 3.0 * s,
-                    iy + icon + LABEL_GAP_DIP * s,
-                    r - 3.0 * s,
-                    b - 2.0 * s,
-                );
-                draw_text(dc, v.label, label_fmt, label, alpha)?;
             }
             if let Some(m) = f.marker {
                 let accent = dc.CreateSolidColorBrush(&color(0.55, 0.78, 1.0, 0.95), None)?;
