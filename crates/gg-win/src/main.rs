@@ -5,6 +5,8 @@ mod app;
 mod container;
 mod desktop;
 mod dialog;
+mod dnd;
+mod items;
 mod logger;
 mod manage;
 mod menu;

@@ -8,7 +8,6 @@ use windows::core::{w, Result};
 use windows::Win32::Foundation::{
     GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM,
 };
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
@@ -115,6 +114,8 @@ pub struct App {
     pub persist: Persist,
     pub paths: Paths,
     pub dirty: Cell<bool>,
+    /// Shell display names by item id (filled on drop and by the icon worker).
+    pub names: RefCell<std::collections::HashMap<u64, String>>,
     pub main: Cell<HWND>,
     pub start: Instant,
     pub first_frame_logged: Cell<bool>,
@@ -458,8 +459,8 @@ pub fn run(cli: Cli, start: Instant) -> Result<()> {
         "effective options: {opts:?}; layout storage {persist:?} at {}",
         paths.config.display()
     );
-    // SAFETY: COM on the UI thread (STA), required by Shell/WIC objects.
-    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
+    // SAFETY: OLE (STA COM + drag-and-drop) on the UI thread; required by Shell/WIC/OLE objects.
+    unsafe { windows::Win32::System::Ole::OleInitialize(None)? };
     let gpu = Gpu::new(opts.renderer)?;
     // SAFETY: registered message name is a static string.
     let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
@@ -481,6 +482,7 @@ pub fn run(cli: Cli, start: Instant) -> Result<()> {
         persist,
         paths,
         dirty: Cell::new(false),
+        names: RefCell::new(std::collections::HashMap::new()),
         main: Cell::new(HWND::default()),
         start,
         first_frame_logged: Cell::new(false),

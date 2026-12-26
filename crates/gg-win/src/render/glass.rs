@@ -103,6 +103,7 @@ pub fn draw(
     blur: Option<BlurSlice>,
     title_fmt: &IDWriteTextFormat,
     body_fmt: &IDWriteTextFormat,
+    content: &dyn Fn(&ID2D1DeviceContext) -> Result<()>,
 ) -> Result<()> {
     let (w, h) = (f.size.0 as f32, f.size.1 as f32);
     let m = f.margin_px;
@@ -197,18 +198,21 @@ pub fn draw(
                 style.text[2],
                 style.text[3] * 0.6,
             ];
-            text(
-                dc,
-                f.body,
-                body_fmt,
-                D2D_RECT_F {
-                    left: l + pad,
-                    top: t + f.title_h_px,
-                    right: r - pad,
-                    bottom: b,
-                },
-                dim,
-            )?;
+            if !f.body.is_empty() {
+                text(
+                    dc,
+                    f.body,
+                    body_fmt,
+                    D2D_RECT_F {
+                        left: l + pad,
+                        top: t + f.title_h_px,
+                        right: r - pad,
+                        bottom: b,
+                    },
+                    dim,
+                )?;
+            }
+            content(dc)?;
             Ok(())
         })();
         let ended = dc.EndDraw(None, None);

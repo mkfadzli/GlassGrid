@@ -2,7 +2,7 @@
 //! z-order pinning (standard host) or desktop parenting (experimental host), and rendering.
 use std::cell::{Cell, RefCell};
 
-use gg_core::{clamp_to_work_areas, grid_dims, snap_size, BlurKind, GridSpec, Rect};
+use gg_core::{clamp_to_work_areas, snap_size, BlurKind, GridSpec, Rect};
 use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
@@ -57,6 +57,8 @@ struct Fonts {
     dpi: u32,
     title: IDWriteTextFormat,
     body: IDWriteTextFormat,
+    label: IDWriteTextFormat,
+    hint: IDWriteTextFormat,
 }
 
 /// Per-window state stored in GWLP_USERDATA.
@@ -68,6 +70,8 @@ struct Win {
     in_size_move: Cell<bool>,
     /// Size the clip region was built for (attached mode only).
     region_size: Cell<(i32, i32)>,
+    /// Insert index shown while something is dragged over the container.
+    marker: Cell<Option<usize>>,
 }
 
 #[derive(Clone, Copy)]
@@ -87,6 +91,16 @@ impl Metrics {
             margin: px(MARGIN_DIP),
             grip: px(GRIP_DIP),
             title: px(TITLE_DIP),
+        }
+    }
+    fn item_metrics(&self) -> crate::items::GridMetrics {
+        let g = self.grid();
+        crate::items::GridMetrics {
+            margin: self.margin,
+            title: self.title,
+            padding: g.padding,
+            cell_w: g.cell_w,
+            cell_h: g.cell_h,
         }
     }
     fn grid(&self) -> GridSpec {
@@ -125,6 +139,57 @@ pub fn find_hwnd(a: &App, id: u64) -> Option<HWND> {
 
 pub fn id_of(hwnd: HWND) -> Option<u64> {
     win_data(hwnd).map(|w| w.id)
+}
+
+fn item_grid(hwnd: HWND) -> gg_core::ItemGrid {
+    let r = screen_rect(hwnd);
+    crate::items::grid_for((r.w, r.h), Metrics::for_dpi(dpi_of(hwnd)).item_metrics())
+}
+
+fn scroll_of(a: &App, id: u64) -> i32 {
+    a.containers
+        .borrow()
+        .iter()
+        .find(|c| c.id == id)
+        .map_or(0, |c| c.scroll)
+}
+
+/// Where an item dropped at screen point `pt` would go.
+pub fn insert_index_at(hwnd: HWND, pt: (i32, i32)) -> usize {
+    let (Some(a), Some(id)) = (app(), id_of(hwnd)) else {
+        return 0;
+    };
+    let r = screen_rect(hwnd);
+    let n = crate::items::item_count(&a, id);
+    item_grid(hwnd).insert_index(n, pt.0 - r.x, pt.1 - r.y, scroll_of(&a, id))
+}
+
+/// Show (screen point) or hide (`None`) the insertion marker; redraws only when it moves.
+pub fn set_drop_marker(hwnd: HWND, pt: Option<(i32, i32)>) {
+    let idx = pt.map(|p| insert_index_at(hwnd, p));
+    if let Some(wd) = win_data(hwnd) {
+        if wd.marker.replace(idx) != idx {
+            render(hwnd);
+        }
+    }
+}
+
+pub fn render_now(hwnd: HWND) {
+    render(hwnd);
+}
+
+/// Thin vertical bar at insert position `i` (window px).
+fn marker_rect(g: &gg_core::ItemGrid, i: usize, n: usize, scroll: i32, scale: f32) -> Rect {
+    let w = (2.0 * scale).round().max(2.0) as i32;
+    let pad = (8.0 * scale) as i32;
+    let (x, cell) = if i < n || n == 0 {
+        let c = g.cell_rect(i.min(n), scroll);
+        (c.x, c)
+    } else {
+        let c = g.cell_rect(n - 1, scroll);
+        (c.right(), c)
+    };
+    Rect::new(x - w / 2, cell.y + pad, w, cell.h - 2 * pad)
 }
 
 pub fn set_title(hwnd: HWND, title: &str) {
@@ -194,6 +259,7 @@ fn create(a: &App, cfg: &gg_core::ContainerCfg) -> Result<HWND> {
         fonts: RefCell::new(None),
         in_size_move: Cell::new(false),
         region_size: Cell::new((0, 0)),
+        marker: Cell::new(None),
     }));
     let attached = a.host.get() == HostKind::Attached;
     let (style, ex, parent) = match (attached, a.desktop.get()) {
@@ -244,6 +310,12 @@ fn create(a: &App, cfg: &gg_core::ContainerCfg) -> Result<HWND> {
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
             );
         },
+    }
+    // SAFETY: the window is ours; OLE keeps a reference to the target until RevokeDragDrop.
+    if let Err(e) = unsafe {
+        windows::Win32::System::Ole::RegisterDragDrop(hwnd, &crate::dnd::DropTarget::create(hwnd))
+    } {
+        log::error!("drag-and-drop unavailable for container {}: {e}", cfg.id);
     }
     // SAFETY: show without activation.
     unsafe {
@@ -391,12 +463,18 @@ fn render(hwnd: HWND) {
     let gpu = a.gpu();
     let mut fonts = wd.fonts.borrow_mut();
     if fonts.as_ref().is_none_or(|f| f.dpi != dpi) {
-        match (
-            gpu.text_format(13.0 * m.scale, true),
-            gpu.text_format(12.0 * m.scale, false),
-        ) {
-            (Ok(title), Ok(body)) => *fonts = Some(Fonts { dpi, title, body }),
-            (Err(e), _) | (_, Err(e)) => {
+        let made = (|| -> Result<Fonts> {
+            Ok(Fonts {
+                dpi,
+                title: gpu.text_format(13.0 * m.scale, true)?,
+                body: gpu.text_format(12.0 * m.scale, false)?,
+                label: gpu.wrapped_format(11.5 * m.scale, false)?,
+                hint: gpu.wrapped_format(12.0 * m.scale, true)?,
+            })
+        })();
+        match made {
+            Ok(f) => *fonts = Some(f),
+            Err(e) => {
                 log::error!("font creation failed: {e}");
                 return;
             }
@@ -424,14 +502,50 @@ fn render(hwnd: HWND) {
         report_if_device_lost(&a, &e);
         return;
     }
-    let glass_w = sr.w - 2 * m.margin;
-    let glass_h = sr.h - 2 * m.margin;
-    let (cols, rows) = grid_dims(glass_w, glass_h, &m.grid());
-    let body = format!(
-        "{cols} × {rows} grid · {}\n\nDrag the title to move.\nDrag an edge to resize (hold Shift for free size).",
-        a.host_label()
-    );
     let title = wd.title.borrow().clone();
+    let grid = crate::items::grid_for((sr.w, sr.h), m.item_metrics());
+    let scroll = scroll_of(&a, wd.id);
+    // Labels resolved before drawing (no borrows of the layout are held while presenting).
+    let items: Vec<(Rect, String)> = a
+        .config
+        .try_borrow()
+        .ok()
+        .and_then(|c| {
+            c.container(wd.id).map(|k| {
+                k.items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, it)| {
+                        let label =
+                            crate::items::label_for(&a, it.id, it.label.as_deref(), &it.target);
+                        (grid.cell_rect(i, scroll), label)
+                    })
+                    .collect()
+            })
+        })
+        .unwrap_or_default();
+    let views: Vec<crate::render::items::ItemView> = items
+        .iter()
+        .map(|(cell, label)| crate::render::items::ItemView {
+            cell: *cell,
+            label,
+            icon: None,
+            dim: false,
+            hover: false,
+        })
+        .collect();
+    let marker = wd
+        .marker
+        .get()
+        .map(|i| marker_rect(&grid, i, views.len(), scroll, m.scale));
+    let items_frame = crate::render::items::ItemsFrame {
+        views: &views,
+        clip: grid.area,
+        marker,
+        empty_hint: Some("Drag shortcuts, files or folders here"),
+        scale: m.scale,
+    };
+    let body = String::new();
     let frame = Frame {
         size: t.size,
         margin_px: m.margin as f32,
@@ -451,6 +565,7 @@ fn render(hwnd: HWND) {
         slice,
         &f.title,
         &f.body,
+        &|dc| crate::render::items::draw(dc, &items_frame, &f.label, &f.hint),
     )
     .and_then(|_| t.present());
     if let Err(e) = r {
@@ -586,6 +701,10 @@ extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
                 let cs = &*(lp.0 as *const CREATESTRUCTW);
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
                 DefWindowProcW(hwnd, msg, wp, lp)
+            }
+            WM_DESTROY => {
+                let _ = windows::Win32::System::Ole::RevokeDragDrop(hwnd);
+                LRESULT(0)
             }
             WM_NCDESTROY => {
                 let p = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) as *mut Win;

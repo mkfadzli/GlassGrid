@@ -1,5 +1,6 @@
 //! Shared GPU objects: one D3D11 device, one D2D device, one DirectComposition device, DirectWrite.
 pub mod glass;
+pub mod items;
 pub mod target;
 
 use windows::core::{w, Interface, Result};
@@ -17,6 +18,8 @@ use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
     DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TRIMMING,
+    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory2, IDXGIDevice, IDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS,
@@ -125,5 +128,28 @@ impl Gpu {
             f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
             Ok(f)
         }
+    }
+
+    /// Centered, wrapping text with an ellipsis where it doesn't fit (item labels, hints).
+    pub fn wrapped_format(&self, size_px: f32, vcenter: bool) -> Result<IDWriteTextFormat> {
+        let f = self.text_format(size_px, false)?;
+        // SAFETY: format and factory valid; the trimming sign is retained by the format.
+        unsafe {
+            f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            f.SetParagraphAlignment(if vcenter {
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER
+            } else {
+                DWRITE_PARAGRAPH_ALIGNMENT_NEAR
+            })?;
+            f.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
+            let sign = self.dwrite.CreateEllipsisTrimmingSign(&f)?;
+            let trim = DWRITE_TRIMMING {
+                granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                delimiter: 0,
+                delimiterCount: 0,
+            };
+            f.SetTrimming(&trim, &sign)?;
+        }
+        Ok(f)
     }
 }
