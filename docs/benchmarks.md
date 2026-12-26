@@ -1,0 +1,74 @@
+# GlassGrid — Measurements
+
+All numbers below were measured, not estimated. Method: `benchmarks/measure.ps1` (startup from the app's own
+`startup_ms` log line and wall-clock from `Start-Process`; idle CPU = process CPU time over a 60 s idle window after
+3 s settle; memory from `Get-Process`; network = TCP/UDP endpoints owned by the PID).
+
+## Reference system (Phase 1)
+
+| | |
+|---|---|
+| OS | Windows 11 Pro, build 26300 |
+| CPU | 12th Gen Intel Core i7-1270P, 16 logical processors |
+| GPU | Intel Iris Xe Graphics (driver 32.0.101.7088) + a virtual display driver |
+| Display | 1 monitor, 2560×1440, 125 % scaling |
+| Build | `cargo build --release` (LTO, codegen-units=1, panic=abort, stripped), Rust 1.99.1 |
+
+## Phase 1 results — 2026-12-26
+
+| Metric | Target | Standard host, 8 containers | Attached host, 8 containers |
+|---|---|---|---|
+| Startup (in-process, to first frame) | < 1 s | **242 ms** | **693 ms** |
+| Startup (wall, launch → first frame) | < 1 s | **371 ms** | **844 ms** |
+| Idle CPU over 60 s | < 0.5 % | **0 ms CPU (0.000 %)** | **0 ms CPU (0.000 %)** |
+| Private memory | < 50 MB | 62.5 MB ❌ | 61.4 MB ❌ |
+| Working set | — | 66.7 MB | 67.5 MB |
+| Threads | — | 6 | 6 |
+| Network endpoints | none | **0 TCP / 0 UDP** | **0 TCP / 0 UDP** |
+
+### Memory breakdown (hardware GPU device)
+
+| Configuration | Private MB |
+|---|---|
+| 1 container, blur off | 56.4 |
+| 8 containers, blur off | 57.0 (≈ 0.1 MB per container) |
+| 1 container, wallpaper blur | 63.6 |
+
+Conclusion: ~55 MB is the fixed cost of creating a hardware Direct3D 11 device on this Intel driver; GlassGrid's own
+allocations are small. The blur cache (stored at ¼ resolution) adds ~7 MB, mostly decode/effect intermediates.
+
+### Hardware GPU vs software rasterizer (WARP), 3 containers
+
+| | Hardware (Intel Iris Xe) | WARP (`GG_FORCE_WARP=1`) |
+|---|---|---|
+| Private memory, 8 containers | 64.7 MB | **12.5 MB** |
+| CPU during a 3 s continuous drag (~63 moves/s) | 469 ms (14 % of one core) | 1,594 ms (48 % of one core ≈ 3 % of total CPU) |
+| Idle CPU | 0 | 0 |
+
+Both kept up with every mouse move in the drag test. Because GlassGrid renders only on change, the software path meets
+the memory target at the cost of more CPU *only while dragging/resizing*. **Decision pending (user).**
+
+## Phase 1 behaviour checks
+
+| Check | Result | How verified |
+|---|---|---|
+| Glass container on desktop, rounded, translucent, shadow | ✅ | screenshots |
+| Wallpaper blur aligned under each container, follows moves | ✅ | screenshots after synthetic drag |
+| Move by title, grid-snapped resize (Shift = free) | ✅ snapped to exactly 6×4 cells (100×113 px at 125 %) | synthetic drag + `GetWindowRect` |
+| No focus stealing | ✅ foreground unchanged during drags | `GetForegroundWindow` |
+| No taskbar button / Alt+Tab entry | ✅ by construction (`WS_EX_TOOLWINDOW`); visually confirmed on taskbar | screenshots |
+| Normal apps stay above containers | ✅ | z-order dump: containers directly above `Progman`, below all apps |
+| **Win+D (standard host)** | ✅ containers stay visible; reappear ≈ 95 ms after the keypress (brief flicker) | z-order dump + screenshot |
+| Win+D restore (standard host) | ✅ apps return above containers | z-order dump |
+| **Win+D (attached host)** | ✅ containers never disappear | screenshot |
+| Attached host on build 26300 | ✅ icons parent = `Progman` (24H2+ layout); DirectComposition works in child windows; transparent margin renders black → clipped to rounded region (no shadow in this mode) | screenshots |
+| Attached host forced failure → fallback | ✅ `GG_FORCE_ATTACH_FAIL=1` logs fallback, runs standard host | log |
+| DWM system acrylic on never-active windows | ❌ renders flat grey (no blur); works only on an active normal window | `--probe-acrylic` screenshot |
+| Explorer restart | ⏳ not yet run (it closes the user's open File Explorer windows) | — |
+
+### Findings that changed the design
+1. `HWND_BOTTOM` puts windows *under* the desktop (`Progman`), making them invisible. Containers must sit
+   **directly above the desktop window**, not at the bottom.
+2. Explorer reorders the desktop window *after* reporting it as foreground, in both directions of Win+D. Containers are
+   re-settled by one-shot timers 80 ms and 300 ms after every foreground change (no timers while idle).
+3. System acrylic is unusable for containers → **wallpaper blur is the only blur**; the acrylic option is removed.
