@@ -37,6 +37,8 @@ pub struct Cli {
     /// `--containers=N`: demo/benchmark layout; the saved layout is neither read nor written.
     pub demo_containers: Option<u32>,
     pub probe_acrylic: bool,
+    /// `--after-update=PID`: started by an update; wait for the old process to exit first.
+    pub after_update: Option<u32>,
 }
 
 impl Cli {
@@ -59,6 +61,7 @@ impl Cli {
                     o.demo_containers = Some(n.parse().unwrap_or(3).clamp(1, 64))
                 }
                 None if a == "--probe-acrylic" => o.probe_acrylic = true,
+                Some(("--after-update", pid)) => o.after_update = pid.parse().ok(),
                 Some(("--renderer", "gpu")) => o.renderer = Some(Renderer::Gpu),
                 Some(("--renderer", _)) => o.renderer = Some(Renderer::Software),
                 _ => log::warn!("ignoring unknown argument {a:?}"),
@@ -348,6 +351,11 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                             &format!("Put {n} app shortcuts back on the desktop. Moving new ones is off."),
                         );
                     }
+                    Ok(tray::CMD_UPDATE) => {
+                        if crate::update::check(hwnd) {
+                            tray::notify(hwnd, "GlassGrid", "Checking for a new version…");
+                        }
+                    }
                     Ok(tray::CMD_NEW_CONTAINER) => {
                         a.new_container();
                     }
@@ -376,6 +384,14 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         }
         crate::mover::WM_APP_DESKTOP_CHANGED => {
             crate::mover::sweep(&a);
+            LRESULT(0)
+        }
+        crate::update::WM_APP_UPDATE => {
+            if crate::update::on_outcome(hwnd) {
+                a.save_now();
+                // SAFETY: our own window; the updated GlassGrid is waiting for us to exit.
+                let _ = unsafe { DestroyWindow(hwnd) };
+            }
             LRESULT(0)
         }
         crate::icons::WM_APP_SHELL_CHANGED => {
@@ -521,6 +537,13 @@ fn demo_config(n: u32) -> Config {
 }
 
 pub fn run(cli: Cli, start: Instant) -> Result<()> {
+    if let Some(pid) = cli.after_update {
+        log::info!(
+            "updated to {}; waiting for the old process {pid}",
+            crate::update::VERSION
+        );
+        crate::update::wait_for_exit(pid);
+    }
     if !claim_single_instance() {
         log::info!("another instance is running; exiting");
         return Ok(());

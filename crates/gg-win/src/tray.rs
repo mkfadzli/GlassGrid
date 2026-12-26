@@ -19,6 +19,7 @@ pub const CMD_EXIT: u32 = 11;
 pub const CMD_NEW_CONTAINER: u32 = 12;
 pub const CMD_AUTO_MOVE: u32 = 13;
 pub const CMD_PUT_BACK: u32 = 14;
+pub const CMD_UPDATE: u32 = 15;
 
 fn data(hwnd: HWND) -> NOTIFYICONDATAW {
     let mut nid = NOTIFYICONDATAW {
@@ -96,6 +97,16 @@ pub fn show_menu(hwnd: HWND, startup_on: bool, auto_move: bool, host_label: &str
             w!("Put app shortcuts back on the desktop"),
         )?;
         AppendMenuW(m, MF_SEPARATOR, 0, None)?;
+        let update: Vec<u16> = format!("Update GlassGrid (you have {})", crate::update::VERSION)
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        AppendMenuW(
+            m,
+            MF_STRING,
+            CMD_UPDATE as usize,
+            windows::core::PCWSTR(update.as_ptr()),
+        )?;
         AppendMenuW(m, MF_STRING, CMD_EXIT as usize, w!("Exit"))?;
         let mut pt = POINT::default();
         GetCursorPos(&mut pt)?;

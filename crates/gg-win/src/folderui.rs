@@ -665,7 +665,7 @@ mod tests {
             .map(|n| apps.join(n).to_string_lossy().into_owned())
             .collect();
         assert_eq!(
-            moved_onto(&paths, &[desk.clone()]),
+            moved_onto(&paths, std::slice::from_ref(&desk)),
             vec!["Moved.lnk".to_string()]
         );
         let _ = std::fs::remove_dir_all(&base);

@@ -12,6 +12,7 @@ pub mod layout;
 pub mod selection;
 pub mod store;
 pub mod theme;
+pub mod update;
 
 pub use blur::{choose_blur_source, BlurKind};
 pub use classify::{is_app_shortcut, on_clash, Clash, LinkInfo};

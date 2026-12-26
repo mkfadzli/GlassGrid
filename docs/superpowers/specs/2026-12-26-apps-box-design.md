@@ -40,7 +40,7 @@ confirmed this ("yes, move them into the Apps box").
 
 ### The Apps box
 - One special container of kind **folder**, titled "Apps", backed by `%OneDrive%\Apps Shortcuts`
-  (`C:\Users\mkfad\OneDrive\Apps Shortcuts`; user chose "inside OneDrive", folder name is Claude's call).
+  (`%USERPROFILE%\OneDrive\Apps Shortcuts`; user chose "inside OneDrive", folder name is Claude's call).
   If OneDrive isn't set up, fall back to `%APPDATA%\GlassGrid\Shortcuts`.
 - **One-time migration:** the 28 shortcuts in `%APPDATA%\GlassGrid\Shortcuts` (used by the group boxes)
   are moved into the Apps folder and every group item pointing to them is updated in the same step, so
@@ -60,7 +60,7 @@ confirmed this ("yes, move them into the Apps box").
 - Unreadable shortcut → not moved, logged once.
 
 ### Moving
-- Sources: the user's desktop folder (`FOLDERID_Desktop`, currently `C:\Users\mkfad\OneDrive\Desktop`)
+- Sources: the user's desktop folder (`FOLDERID_Desktop`, here `%USERPROFILE%\OneDrive\Desktop`)
   and the Public Desktop (`FOLDERID_PublicDesktop`).
 - When: one sweep at startup, then event-driven (directory change notifications on a worker thread; no
   polling, no idle CPU). A new file is moved once it has been unchanged for 2 s (installers write and

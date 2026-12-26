@@ -1,10 +1,39 @@
 # GlassGrid
 
 Glass desktop containers for Windows 11, written in Rust. Native Win32 + Direct2D + DirectComposition; no web runtime,
-no telemetry, no network access.
+no telemetry. GlassGrid never touches the network on its own: only **Update GlassGrid** in the tray menu does,
+and only when you click it.
 
-> **Status: Phase 3 (visual design), in progress.** Saved containers with preset themes, and an **Apps box** that
-> keeps every app shortcut off the desktop. Settings and custom themes come later (see `docs/TRACKER.md`).
+> **Version 1.0.** Saved containers with preset themes, and an **Apps box** that keeps every app shortcut off the
+> desktop. Settings and custom themes come later (see `docs/TRACKER.md`).
+
+## Install
+
+1. Download `glassgrid.exe` from the [latest release](https://github.com/mkfadzli/GlassGrid/releases/latest).
+2. Put it in `%LOCALAPPDATA%\Programs\GlassGrid\` (any folder you can write to works) and run it. No admin
+   rights are needed.
+3. Right-click the tray icon and tick **Start with Windows**.
+
+Windows SmartScreen may warn the first time, because the exe is not code-signed: choose **More info › Run anyway**.
+
+## Update
+
+Right-click the tray icon and choose **Update GlassGrid**. GlassGrid asks GitHub for the newest release's
+`latest.json`. If that release is newer, GlassGrid asks you first, then:
+- downloads its `glassgrid.exe` over HTTPS and refuses it unless its SHA-256 matches `latest.json`;
+- puts it in place, keeping the old exe as `glassgrid.prev.exe`, and restarts.
+
+Your layout and shortcuts are not touched. To go back, exit GlassGrid and rename `glassgrid.prev.exe` to
+`glassgrid.exe`.
+
+### Publishing a release (maintainers)
+
+Bump `version` in `Cargo.toml`, commit, then run `.\scripts\release.ps1`. The script:
+- runs the tests and builds;
+- writes `latest.json`;
+- tags `vX.Y.Z`, pushes the tag, and publishes the GitHub release with both files (requires the `gh` CLI).
+
+Every installed copy finds that release the next time someone clicks **Update GlassGrid**.
 
 ## Build
 
@@ -41,7 +70,7 @@ The executable is `target\release\glassgrid.exe` (unsigned).
   previews each theme as you move through the list; Escape keeps the old one. **Apply to all containers**
   gives every box the clicked box's theme.
 - Right-click the tray icon for **New container**, **Start with Windows**, **Move new app shortcuts into Apps**,
-  **Put app shortcuts back on the desktop** and **Exit**.
+  **Put app shortcuts back on the desktop**, **Update GlassGrid** and **Exit**.
 - Layout: `%APPDATA%\GlassGrid\config.json` (backups in `backups\`); icon cache: `%LOCALAPPDATA%\GlassGrid\cache\icons`.
   Put an empty `portable.flag` next to the exe to keep everything in `.\data` instead.
 - Log file: `%LOCALAPPDATA%\GlassGrid\logs\glassgrid.log`.

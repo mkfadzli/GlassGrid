@@ -25,6 +25,7 @@ mod startup;
 mod store;
 mod tooltip;
 mod tray;
+mod update;
 mod util;
 mod wallpaper;
 
