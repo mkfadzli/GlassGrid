@@ -76,7 +76,13 @@ enum Mode {
     Reorder(Vec<usize>),
     /// Files from elsewhere, dropped into the box's folder.
     Files { dir: PathBuf, first: String },
-    /// Not accepted (folders, non-file items, files already in the folder).
+    /// Non-file shell items (Recycle Bin, This PC, …): a shortcut to each is saved in the
+    /// folder, as Explorer does. (parsing name, display name)
+    Links {
+        dir: PathBuf,
+        items: Vec<(String, String)>,
+    },
+    /// Not accepted (folders, files already in the folder, a mix of files and shell items).
     Refuse,
 }
 
@@ -94,7 +100,18 @@ fn folder_mode(id: u64, data: &IDataObject) -> Mode {
         return Mode::Refuse;
     };
     let dir = PathBuf::from(dir);
-    let paths: Vec<String> = items::targets_from_data_object(data)
+    let targets = items::targets_from_data_object(data);
+    let shell: Vec<(String, String)> = targets
+        .iter()
+        .filter_map(|(t, name)| match t {
+            gg_core::ItemTarget::Shell(s) => Some((s.clone(), name.clone().unwrap_or_default())),
+            gg_core::ItemTarget::Path(_) => None,
+        })
+        .collect();
+    if !shell.is_empty() && shell.len() == targets.len() {
+        return Mode::Links { dir, items: shell };
+    }
+    let paths: Vec<String> = targets
         .into_iter()
         .filter_map(|(t, _)| match t {
             gg_core::ItemTarget::Path(p) => Some(p),
@@ -114,10 +131,29 @@ fn folder_mode(id: u64, data: &IDataObject) -> Mode {
     }
 }
 
+/// A shortcut in `dir` for each dropped shell item, named after it (never overwriting).
+fn save_links(dir: &std::path::Path, items: &[(String, String)]) {
+    for (parsing, display) in items {
+        let taken: Vec<String> = std::fs::read_dir(dir)
+            .map(|r| {
+                r.flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let file = dir.join(gg_core::shortcut_name(display, &taken));
+        match crate::shellops::save_shell_link(parsing, &file) {
+            Ok(()) => log::info!("shortcut to {display} saved as {}", file.display()),
+            Err(e) => log::warn!("cannot save a shortcut to {display}: {e}"),
+        }
+    }
+}
+
 fn folder_effect(mode: &Mode, keys: u32, allowed: DROPEFFECT) -> DROPEFFECT {
     let can = |e: DROPEFFECT| (allowed & e) == e;
     match mode {
         Mode::Reorder(_) if can(DROPEFFECT_MOVE) => DROPEFFECT_MOVE,
+        Mode::Links { .. } if can(DROPEFFECT_LINK) => DROPEFFECT_LINK,
         Mode::Files { dir, first } => match gg_core::file_drop_effect(
             crate::shellops::same_volume(first, dir),
             keys & MK_CONTROL != 0,
@@ -172,6 +208,11 @@ impl DropTarget {
                 if changed {
                     a.mark_dirty();
                 }
+                e
+            }
+            Mode::Links { dir, items } if e != DROPEFFECT_NONE => {
+                save_links(&dir, &items);
+                crate::folderbox::sync(&a, id);
                 e
             }
             Mode::Files { dir, .. } if e != DROPEFFECT_NONE => {

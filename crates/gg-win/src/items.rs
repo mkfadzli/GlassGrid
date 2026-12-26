@@ -286,6 +286,25 @@ pub struct GridMetrics {
 mod tests {
     use super::*;
 
+    const RECYCLE_BIN: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
+
+    #[test]
+    fn a_dropped_recycle_bin_is_read_as_a_shell_item() {
+        // SAFETY: test thread joins an STA; balanced below.
+        let _ = unsafe {
+            windows::Win32::System::Com::CoInitializeEx(
+                None,
+                windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+            )
+        };
+        // The same kind of data object Explorer hands over when the Recycle Bin is dragged.
+        let data = crate::shellops::data_object(&[RECYCLE_BIN.to_string()]).unwrap();
+        let got = targets_from_data_object(&data);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].0, ItemTarget::Shell(RECYCLE_BIN.to_string()));
+        assert!(got[0].1.as_deref().is_some_and(|n| !n.is_empty()));
+    }
+
     #[test]
     fn fallback_hides_link_extensions_only() {
         assert_eq!(

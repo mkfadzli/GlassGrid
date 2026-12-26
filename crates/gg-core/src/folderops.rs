@@ -72,6 +72,30 @@ pub fn with_exceptions(existing: &[String], names: &[String]) -> Vec<String> {
     })
 }
 
+/// The file name for a new shortcut to `display`: unsafe characters become `_`, and a name
+/// already in `taken` (case-insensitive) gets " (2)", " (3)", … as Explorer does.
+pub fn shortcut_name(display: &str, taken: &[String]) -> String {
+    let safe: String = display
+        .chars()
+        .map(|c| {
+            if BAD_CHARS.contains(&c) || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let stem = match safe.trim().trim_end_matches(['.', ' ']) {
+        "" => "Shortcut",
+        s => s,
+    };
+    let free = |n: &String| !taken.iter().any(|t| t.eq_ignore_ascii_case(n));
+    std::iter::once(format!("{stem}.lnk"))
+        .chain((2..).map(|i| format!("{stem} ({i}).lnk")))
+        .find(free)
+        .unwrap_or_default()
+}
+
 /// The folders shown by folder boxes, in layout order, each once (case-insensitive).
 pub fn box_folders(cfg: &Config) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -216,6 +240,19 @@ mod tests {
             with_exceptions(&had, &names),
             vec!["Zoom.lnk".to_string(), "Jan.lnk".to_string()]
         );
+    }
+
+    #[test]
+    fn shortcut_names_are_safe_and_never_taken() {
+        let taken = ["Recycle Bin.lnk".to_string(), "this pc (2).lnk".to_string()];
+        assert_eq!(shortcut_name("Recycle Bin", &taken), "Recycle Bin (2).lnk");
+        assert_eq!(
+            shortcut_name("This PC", &["This PC.lnk".into(), "This PC (2).LNK".into()]),
+            "This PC (3).lnk"
+        );
+        assert_eq!(shortcut_name("Control Panel", &taken), "Control Panel.lnk");
+        assert_eq!(shortcut_name("a:b/c?.", &[]), "a_b_c_.lnk");
+        assert_eq!(shortcut_name("  ", &[]), "Shortcut.lnk");
     }
 
     #[test]

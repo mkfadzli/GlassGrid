@@ -459,6 +459,31 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     #[test]
+    fn a_saved_recycle_bin_shortcut_points_at_the_recycle_bin() {
+        const RECYCLE_BIN: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
+        // SAFETY: test thread joins an STA.
+        let _ = unsafe {
+            windows::Win32::System::Com::CoInitializeEx(
+                None,
+                windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+            )
+        };
+        let dir = std::env::temp_dir().join(format!("gg-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("Recycle Bin.lnk");
+        crate::shellops::save_shell_link(RECYCLE_BIN, &file).unwrap();
+        let target = link_info(&file).and_then(|i| i.target);
+        // Never overwrites.
+        assert!(crate::shellops::save_shell_link(RECYCLE_BIN, &file).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            target.as_deref().map(str::to_uppercase),
+            Some(RECYCLE_BIN.to_uppercase())
+        );
+    }
+
+    #[test]
     fn shortcuts_to_one_program_with_different_arguments_are_different() {
         let link = |args: Option<&str>| LinkInfo {
             ext: "lnk".into(),

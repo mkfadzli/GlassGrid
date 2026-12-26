@@ -63,6 +63,33 @@ fn item_array(paths: &[String]) -> Result<IShellItemArray> {
     made
 }
 
+/// Save a shortcut at `file` to the shell item `parsing` (e.g. `::{645FF040-…}`, the Recycle
+/// Bin): what Explorer does when such an item is dropped into a folder. Never overwrites.
+pub fn save_shell_link(parsing: &str, file: &Path) -> Result<()> {
+    use windows::Win32::System::Com::IPersistFile;
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    if file.exists() {
+        return Err(windows::Win32::Foundation::ERROR_FILE_EXISTS
+            .to_hresult()
+            .into());
+    }
+    let mut pidl = std::ptr::null_mut();
+    // SAFETY: NUL-terminated name; the PIDL is freed below, after the link has copied it.
+    unsafe { SHParseDisplayName(PCWSTR(wide(parsing).as_ptr()), None, &mut pidl, 0, None)? };
+    // SAFETY: in-proc COM on the UI (STA) thread; `pidl` is valid until ILFree.
+    let saved = unsafe {
+        (|| -> Result<()> {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            link.SetIDList(pidl)?;
+            link.cast::<IPersistFile>()?
+                .Save(PCWSTR(wide_path(file).as_ptr()), true)
+        })()
+    };
+    // SAFETY: allocated by SHParseDisplayName, freed once.
+    unsafe { ILFree(Some(pidl)) };
+    saved
+}
+
 /// A shell data object for the files (clipboard and drag-and-drop format Explorer understands).
 pub fn data_object(paths: &[String]) -> Result<IDataObject> {
     // SAFETY: plain handler binding on the UI thread.
