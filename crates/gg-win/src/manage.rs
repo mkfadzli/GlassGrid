@@ -64,6 +64,9 @@ impl App {
                 rect,
                 items: Vec::new(),
                 theme: Default::default(),
+                kind: Default::default(),
+                folder: None,
+                icon_dip: None,
             });
             id
         };

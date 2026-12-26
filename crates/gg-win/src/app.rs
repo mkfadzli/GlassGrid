@@ -460,6 +460,9 @@ fn demo_config(n: u32) -> Config {
                 rect: Rect::new(wa.x + gap + c * (w + gap), wa.y + gap + r * (h + gap), w, h),
                 items: Vec::new(),
                 theme: Default::default(),
+                kind: Default::default(),
+                folder: None,
+                icon_dip: None,
             }
         })
         .collect();

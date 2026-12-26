@@ -2,6 +2,7 @@
 pub mod blur;
 pub mod config;
 pub mod fit;
+pub mod folder;
 pub mod geom;
 pub mod icon_cache;
 pub mod items;
@@ -11,14 +12,14 @@ pub mod theme;
 
 pub use blur::{choose_blur_source, BlurKind};
 pub use config::{
-    parse_config, to_json, Config, ConfigError, ContainerCfg, HostMode, Prefs, RendererMode,
-    SCHEMA_VERSION,
+    parse_config, to_json, Config, ConfigError, ContainerCfg, ContainerKind, HostMode, Prefs,
+    RendererMode, SCHEMA_VERSION,
 };
 pub use fit::{wallpaper_dest, WallpaperFit};
 pub use geom::{
     cell_for_icon, cell_px, clamp_to_work_areas, columns_for, grid_dims, icon_for_height,
-    icon_for_height_px, snap_auto_size, snap_auto_size_px, snap_size, GridSpec, Rect, AUTO_ROWS,
-    ICON_MAX_DIP, ICON_MIN_DIP, ICON_STEP_DIP,
+    icon_for_height_px, labelled_cell, snap_auto_size, snap_auto_size_px, snap_size, GridSpec,
+    Rect, APPS_ICON_DIP, AUTO_ROWS, ICON_MAX_DIP, ICON_MIN_DIP, ICON_STEP_DIP,
 };
 pub use items::{
     add_targets, choose_drop_effect, fnv1a64, runas_eligible, DropChoice, ItemRef, ItemTarget,

@@ -41,7 +41,18 @@ impl Default for Prefs {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// What a container shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ContainerKind {
+    /// Links the user collected (the group boxes).
+    #[default]
+    Refs,
+    /// The files of one folder (the Apps box).
+    Folder,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContainerCfg {
     pub id: u64,
     pub title: String,
@@ -50,9 +61,17 @@ pub struct ContainerCfg {
     /// Missing in older layouts: Obsidian Glass.
     #[serde(default)]
     pub theme: ThemeId,
+    #[serde(default)]
+    pub kind: ContainerKind,
+    /// The folder a `Folder` box shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// Fixed icon size (DIP); `None` lets the box height decide (refs boxes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_dip: Option<f32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     pub schema_version: u32,
     pub next_id: u64,
@@ -230,6 +249,26 @@ fn parse_container(
                 .collect()
         })
         .unwrap_or_default();
+    let folder = field::<String>(o, "folder").filter(|f| !f.trim().is_empty());
+    let kind = match o.get("kind") {
+        None => ContainerKind::Refs,
+        Some(_) => field(o, "kind").unwrap_or_else(|| {
+            warn.push(format!(
+                "container #{i} has an unknown kind; showing it as a group"
+            ));
+            ContainerKind::Refs
+        }),
+    };
+    let kind = if kind == ContainerKind::Folder && folder.is_none() {
+        warn.push(format!(
+            "container #{i} is a folder box without a folder; showing it as a group"
+        ));
+        ContainerKind::Refs
+    } else {
+        kind
+    };
+    let icon_dip =
+        field::<f32>(o, "icon_dip").filter(|d| d.is_finite() && (8.0..=256.0).contains(d));
     Some(ContainerCfg {
         id: field(o, "id").unwrap_or(0),
         title: if title.is_empty() {
@@ -248,6 +287,9 @@ fn parse_container(
                 ThemeId::default()
             }),
         },
+        kind,
+        folder,
+        icon_dip,
     })
 }
 
@@ -319,6 +361,9 @@ mod tests {
                     },
                 ],
                 theme: ThemeId::CrimsonGlass,
+                kind: Default::default(),
+                folder: None,
+                icon_dip: None,
             }],
         }
     }
@@ -353,6 +398,33 @@ mod tests {
     fn theme_saved_as_kebab_case() {
         let j = to_json(&sample()).replace(": ", ":");
         assert!(j.contains(r#""theme":"crimson-glass""#), "{j}");
+    }
+
+    #[test]
+    fn folder_kind_round_trips_and_old_layout_is_refs() {
+        let (c, w) = parse(&format!(
+            r#"{{"schema_version":1,"containers":[{BOX},"kind":"folder","folder":"C:\\X","icon_dip":33.6}},{BOX2}}}]}}"#
+        ));
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(c.containers[0].kind, ContainerKind::Folder);
+        assert_eq!(c.containers[0].folder.as_deref(), Some(r"C:\X"));
+        assert_eq!(c.containers[0].icon_dip, Some(33.6));
+        assert_eq!(c.containers[1].kind, ContainerKind::Refs);
+        let (again, _) = parse(&to_json(&c));
+        assert_eq!(again, c);
+    }
+
+    #[test]
+    fn folder_without_path_is_refs_with_warning() {
+        let (c, w) = parse(&format!(
+            r#"{{"schema_version":1,"containers":[{BOX},"kind":"folder"}}]}}"#
+        ));
+        assert_eq!(c.containers[0].kind, ContainerKind::Refs);
+        assert_eq!(
+            w.iter().filter(|m| m.contains("folder")).count(),
+            1,
+            "{w:?}"
+        );
     }
 
     fn parse(j: &str) -> (Config, Vec<String>) {
