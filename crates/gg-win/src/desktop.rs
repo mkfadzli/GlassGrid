@@ -9,8 +9,9 @@ use windows::core::BOOL;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Foundation::LPARAM;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowExW, FindWindowW, GetAncestor, GetParent, GetWindow, SetWindowPos,
-    GA_ROOT, GW_HWNDPREV, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+    EnumWindows, FindWindowExW, FindWindowW, GetAncestor, GetParent, GetWindow, GetWindowLongPtrW,
+    IsWindow, SetWindowPos, GA_ROOT, GWL_EXSTYLE, GW_HWNDPREV, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOOWNERZORDER, SWP_NOSIZE, WS_EX_TOPMOST,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,7 +73,8 @@ pub fn insert_after_for_bottom(
     // SAFETY: GetWindow walks the z-order; stale handles simply end the walk.
     let mut prev = unsafe { GetWindow(desk.root, GW_HWNDPREV) }.ok();
     while let Some(p) = prev {
-        if !is_ours(p) {
+        // Inserting below a topmost window would make ours topmost too (e.g. taskbar during Win+D).
+        if !is_ours(p) && !is_topmost(p) {
             return Some(p);
         }
         prev = unsafe { GetWindow(p, GW_HWNDPREV) }.ok();
@@ -81,8 +83,17 @@ pub fn insert_after_for_bottom(
 }
 
 /// Place `hwnd` directly above the desktop root without activating it.
-pub fn place_above_desktop(hwnd: HWND, after: Option<HWND>) {
-    let after = after.unwrap_or(HWND_TOP);
+pub fn is_alive(hwnd: HWND) -> bool {
+    // SAFETY: IsWindow accepts any handle value.
+    unsafe { IsWindow(Some(hwnd)) }.as_bool()
+}
+
+fn is_topmost(hwnd: HWND) -> bool {
+    // SAFETY: reading window styles of any window is allowed.
+    (unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } & WS_EX_TOPMOST.0 as isize) != 0
+}
+
+pub fn place_above_desktop(hwnd: HWND, after: HWND) {
     // SAFETY: hwnd is our window; flags prevent move/size/activation.
     let r = unsafe {
         SetWindowPos(

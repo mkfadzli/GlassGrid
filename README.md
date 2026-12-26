@@ -39,3 +39,5 @@ The executable is `target\release\glassgrid.exe` (unsigned).
 ```
 
 Results and method: `docs/benchmarks.md`. Design: `docs/superpowers/specs/`. Plans: `docs/superpowers/plans/`.
+
+- `GG_SIMULATE_NO_WALLPAPER=1` behaves as a solid-colour background (tests the no-wallpaper path).

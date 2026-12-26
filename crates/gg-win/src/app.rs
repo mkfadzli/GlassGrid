@@ -22,6 +22,7 @@ use crate::{probe, startup, tray, util};
 
 const MAIN_CLASS: windows::core::PCWSTR = w!("GlassGridMain");
 const WM_APP_SECOND_INSTANCE: u32 = WM_APP + 2;
+pub const WM_APP_DEVICE_LOST: u32 = WM_APP + 3;
 const SPI_SETDESKWALLPAPER_ID: usize = 0x0014;
 /// Explorer finishes re-ordering after it reports the desktop as foreground (Win+D), so
 /// containers are re-placed again shortly after. One-shot timers: nothing runs while idle.
@@ -67,7 +68,7 @@ impl Options {
 
 pub struct App {
     pub opts: Options,
-    pub gpu: Gpu,
+    gpu: RefCell<Rc<Gpu>>,
     pub blur: RefCell<BlurCache>,
     pub blur_kind: Cell<BlurKind>,
     pub host: Cell<HostKind>,
@@ -107,9 +108,29 @@ impl App {
     }
 
     /// Where bottom-mode containers belong in z-order right now.
-    pub fn bottom_insert_after(&self) -> Option<HWND> {
-        let desk = self.desktop.get()?;
-        desktop::insert_after_for_bottom(&desk, |h| self.is_ours(h))
+    pub fn gpu(&self) -> Rc<Gpu> {
+        self.gpu.borrow().clone()
+    }
+
+    /// Where standard-host containers belong: directly above the desktop window. When the
+    /// desktop is not (yet) known — early logon, Explorer restarting — returns `HWND_BOTTOM`,
+    /// never the top, so containers can't cover apps.
+    pub fn bottom_insert_after(&self) -> HWND {
+        let valid = self.desktop.get().filter(|d| desktop::is_alive(d.root));
+        let desk = match valid {
+            Some(d) => Some(d),
+            None => {
+                let d = desktop::find_desktop();
+                self.desktop.set(d);
+                d
+            }
+        };
+        match desk {
+            Some(d) => {
+                desktop::insert_after_for_bottom(&d, |h| self.is_ours(h)).unwrap_or(HWND_TOP)
+            }
+            None => HWND_BOTTOM,
+        }
     }
 
     pub fn host_label(&self) -> &'static str {
@@ -124,7 +145,9 @@ impl App {
             return;
         }
         let t = Instant::now();
-        let available = match self.blur.borrow_mut().rebuild(&self.gpu) {
+        // Bind first: a RefMut in the match scrutinee lives for the whole match (edition 2021).
+        let rebuilt = self.blur.borrow_mut().rebuild(&self.gpu());
+        let available = match rebuilt {
             Ok(n) => n > 0 || !self.blur.borrow().is_empty(),
             Err(e) => {
                 log::warn!("wallpaper blur unavailable: {e}");
@@ -135,7 +158,7 @@ impl App {
             .set(gg_core::choose_blur_source(self.opts.blur, available));
         // Release D2D's cached intermediates (decoder output, effect buffers) used while building.
         // SAFETY: valid device; 0 = release everything not in use.
-        unsafe { self.gpu.d2d.ClearResources(0) };
+        unsafe { self.gpu().d2d.ClearResources(0) };
         log::info!(
             "blur source={:?} rebuild_ms={}",
             self.blur_kind.get(),
@@ -170,7 +193,7 @@ impl App {
         self.host.set(host);
     }
 
-    fn replace_bottom(&self) -> Option<HWND> {
+    fn replace_bottom(&self) -> HWND {
         let after = self.bottom_insert_after();
         for h in self.container_hwnds() {
             desktop::place_above_desktop(h, after);
@@ -197,8 +220,8 @@ impl App {
                 "desktop foreground ({class} {:?}); root={:?} after={:?} ({}) re-placed in {} us",
                 fg.0,
                 d.map(|d| d.root.0),
-                after.map(|h| h.0),
-                after.map(util::class_name).unwrap_or_default(),
+                after.0,
+                util::class_name(after),
                 t.elapsed().as_micros()
             );
         }
@@ -208,12 +231,27 @@ impl App {
         log::info!("Explorer restarted (TaskbarCreated)");
         tray::add(self.main.get());
         self.resolve_host();
+        self.rebuild_blur(); // IDesktopWallpaper is served by Explorer
         container::recreate_lost(self);
         if self.host.get() == HostKind::Bottom {
-            let after = self.bottom_insert_after();
-            for h in self.container_hwnds() {
-                desktop::place_above_desktop(h, after);
+            self.replace_bottom();
+        }
+        container::invalidate_all(self);
+    }
+
+    /// Recreate every GPU object after device loss (driver update, TDR, GPU switch).
+    fn recover_device(&self) {
+        match Gpu::new() {
+            Ok(g) => {
+                log::warn!("GPU device lost; recreated");
+                *self.gpu.borrow_mut() = Rc::new(g);
+                for h in self.container_hwnds() {
+                    container::reset_render(h);
+                }
+                self.rebuild_blur();
+                container::invalidate_all(self);
             }
+            Err(e) => log::error!("GPU device lost and could not be recreated: {e}"),
         }
     }
 
@@ -269,7 +307,11 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             // SAFETY: our own one-shot timer.
             let _ = unsafe { KillTimer(Some(hwnd), wp.0) };
             let after = a.replace_bottom();
-            log::debug!("resurface pass {}: after={:?}", wp.0, after.map(|h| h.0));
+            log::debug!("resurface pass {}: after={:?}", wp.0, after.0);
+            LRESULT(0)
+        }
+        WM_APP_DEVICE_LOST => {
+            a.recover_device();
             LRESULT(0)
         }
         WM_APP_SECOND_INSTANCE => {
@@ -345,7 +387,7 @@ pub fn run(opts: Options, start: Instant) -> Result<()> {
     let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
     let app = Rc::new(App {
         opts: opts.clone(),
-        gpu,
+        gpu: RefCell::new(Rc::new(gpu)),
         blur: RefCell::new(BlurCache::default()),
         blur_kind: Cell::new(opts.blur),
         host: Cell::new(opts.host),
@@ -397,6 +439,7 @@ pub fn run(opts: Options, start: Instant) -> Result<()> {
             title: format!("Container {}", i + 1),
             rect: r,
             hwnd: None,
+            created_as: None,
         });
     }
     container::recreate_lost(&app);

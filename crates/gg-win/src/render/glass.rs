@@ -111,102 +111,107 @@ pub fn draw(
     // SAFETY: standard D2D draw sequence on a bound target.
     unsafe {
         dc.BeginDraw();
-        dc.Clear(Some(&color([0.0; 4])));
-        // Soft shadow: stacked expanding rounded rects, offset downwards.
-        let sh = dc.CreateSolidColorBrush(&color([0.0, 0.0, 0.0, style.shadow_alpha]), None)?;
-        let steps = 5;
-        for i in 1..=steps {
-            let g = m * i as f32 / steps as f32;
-            dc.FillRoundedRectangle(
-                &rrect(l - g * 0.6, t - g * 0.3, r + g * 0.6, b + g, rad + g),
-                &sh,
-            );
-        }
-        let shape = rrect(l, t, r, b, rad);
-        if let Some(bs) = blur {
-            let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
-                extendModeX: D2D1_EXTEND_MODE_CLAMP,
-                extendModeY: D2D1_EXTEND_MODE_CLAMP,
-                interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
-            };
-            let brush = dc.CreateBitmapBrush(bs.bitmap, Some(&props), None)?;
-            brush.SetTransform(&Matrix3x2 {
-                m11: bs.scale,
-                m12: 0.0,
-                m21: 0.0,
-                m22: bs.scale,
-                m31: bs.offset.0,
-                m32: bs.offset.1,
-            });
-            dc.FillRoundedRectangle(&shape, &brush);
-        }
-        let tint = dc.CreateSolidColorBrush(&color(style.tint), None)?;
-        dc.FillRoundedRectangle(&shape, &tint);
-        // Title separator + top highlight + border.
-        let hl = dc.CreateSolidColorBrush(&color(style.highlight), None)?;
-        let px = f.dpi_scale.max(1.0);
-        if f.title_h_px > 0.0 {
-            let y = t + f.title_h_px;
-            dc.DrawLine(
-                Vector2 {
-                    x: l + rad * 0.5,
-                    y,
-                },
-                Vector2 {
-                    x: r - rad * 0.5,
-                    y,
-                },
+        // Always pair EndDraw with BeginDraw, even when a draw step fails.
+        let drawn = (|| -> Result<_> {
+            dc.Clear(Some(&color([0.0; 4])));
+            // Soft shadow: stacked expanding rounded rects, offset downwards.
+            let sh = dc.CreateSolidColorBrush(&color([0.0, 0.0, 0.0, style.shadow_alpha]), None)?;
+            let steps = 5;
+            for i in 1..=steps {
+                let g = m * i as f32 / steps as f32;
+                dc.FillRoundedRectangle(
+                    &rrect(l - g * 0.6, t - g * 0.3, r + g * 0.6, b + g, rad + g),
+                    &sh,
+                );
+            }
+            let shape = rrect(l, t, r, b, rad);
+            if let Some(bs) = blur {
+                let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+                    extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                    extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                    interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
+                };
+                let brush = dc.CreateBitmapBrush(bs.bitmap, Some(&props), None)?;
+                brush.SetTransform(&Matrix3x2 {
+                    m11: bs.scale,
+                    m12: 0.0,
+                    m21: 0.0,
+                    m22: bs.scale,
+                    m31: bs.offset.0,
+                    m32: bs.offset.1,
+                });
+                dc.FillRoundedRectangle(&shape, &brush);
+            }
+            let tint = dc.CreateSolidColorBrush(&color(style.tint), None)?;
+            dc.FillRoundedRectangle(&shape, &tint);
+            // Title separator + top highlight + border.
+            let hl = dc.CreateSolidColorBrush(&color(style.highlight), None)?;
+            let px = f.dpi_scale.max(1.0);
+            if f.title_h_px > 0.0 {
+                let y = t + f.title_h_px;
+                dc.DrawLine(
+                    Vector2 {
+                        x: l + rad * 0.5,
+                        y,
+                    },
+                    Vector2 {
+                        x: r - rad * 0.5,
+                        y,
+                    },
+                    &hl,
+                    px * 0.75,
+                    None,
+                );
+            }
+            dc.DrawRoundedRectangle(
+                &rrect(l + px, t + px, r - px, b - px, rad - px),
                 &hl,
-                px * 0.75,
+                px,
                 None,
             );
-        }
-        dc.DrawRoundedRectangle(
-            &rrect(l + px, t + px, r - px, b - px, rad - px),
-            &hl,
-            px,
-            None,
-        );
-        let bd = dc.CreateSolidColorBrush(&color(style.border), None)?;
-        dc.DrawRoundedRectangle(
-            &rrect(l + px * 0.5, t + px * 0.5, r - px * 0.5, b - px * 0.5, rad),
-            &bd,
-            px,
-            None,
-        );
-        let pad = 12.0 * f.dpi_scale;
-        if f.title_h_px > 0.0 {
+            let bd = dc.CreateSolidColorBrush(&color(style.border), None)?;
+            dc.DrawRoundedRectangle(
+                &rrect(l + px * 0.5, t + px * 0.5, r - px * 0.5, b - px * 0.5, rad),
+                &bd,
+                px,
+                None,
+            );
+            let pad = 12.0 * f.dpi_scale;
+            if f.title_h_px > 0.0 {
+                text(
+                    dc,
+                    f.title,
+                    title_fmt,
+                    D2D_RECT_F {
+                        left: l + pad,
+                        top: t,
+                        right: r - pad,
+                        bottom: t + f.title_h_px,
+                    },
+                    style.text,
+                )?;
+            }
+            let dim = [
+                style.text[0],
+                style.text[1],
+                style.text[2],
+                style.text[3] * 0.6,
+            ];
             text(
                 dc,
-                f.title,
-                title_fmt,
+                f.body,
+                body_fmt,
                 D2D_RECT_F {
                     left: l + pad,
-                    top: t,
+                    top: t + f.title_h_px,
                     right: r - pad,
-                    bottom: t + f.title_h_px,
+                    bottom: b,
                 },
-                style.text,
+                dim,
             )?;
-        }
-        let dim = [
-            style.text[0],
-            style.text[1],
-            style.text[2],
-            style.text[3] * 0.6,
-        ];
-        text(
-            dc,
-            f.body,
-            body_fmt,
-            D2D_RECT_F {
-                left: l + pad,
-                top: t + f.title_h_px,
-                right: r - pad,
-                bottom: b,
-            },
-            dim,
-        )?;
-        dc.EndDraw(None, None)
+            Ok(())
+        })();
+        let ended = dc.EndDraw(None, None);
+        drawn.and(ended)
     }
 }

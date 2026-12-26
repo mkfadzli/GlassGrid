@@ -15,6 +15,12 @@ mod wallpaper;
 fn main() {
     let start = std::time::Instant::now();
     logger::init(start);
+    // Window procedures run inside extern "system" frames; a panic there aborts the process.
+    // Make sure the reason reaches the log first.
+    std::panic::set_hook(Box::new(|info| {
+        log::error!("panic: {info}");
+        log::logger().flush();
+    }));
     let opts = app::Options::parse(std::env::args().skip(1));
     log::info!("GlassGrid {} starting: {opts:?}", env!("CARGO_PKG_VERSION"));
     if let Err(e) = app::run(opts, start) {

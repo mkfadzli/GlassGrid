@@ -7,7 +7,8 @@ use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateRoundRectRgn, EndPaint, MapWindowPoints, SetWindowRgn, PAINTSTRUCT,
+    BeginPaint, CreateRoundRectRgn, DeleteObject, EndPaint, MapWindowPoints, SetWindowRgn,
+    PAINTSTRUCT,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_SHIFT};
@@ -37,6 +38,8 @@ pub struct ContainerSpec {
     /// Window rect in screen pixels.
     pub rect: Rect,
     pub hwnd: Option<HWND>,
+    /// Host mode the current window was created for.
+    pub created_as: Option<HostKind>,
 }
 
 struct Fonts {
@@ -179,19 +182,6 @@ fn create(a: &App, spec: &ContainerSpec) -> Result<HWND> {
     // On failure the box is intentionally leaked: if WM_NCCREATE ran, WM_NCDESTROY already freed it,
     // and we cannot tell which happened. A few bytes per failed creation is the safe trade.
     let hwnd = hwnd?;
-    let target = WindowTarget::new(&a.gpu, hwnd, spec.rect.w as u32, spec.rect.h as u32);
-    match target {
-        Ok(t) => {
-            if let Some(wd) = win_data(hwnd) {
-                *wd.target.borrow_mut() = Some(t);
-            }
-        }
-        Err(e) => log::error!(
-            "render target for container {} failed (host={:?}): {e}",
-            spec.id,
-            a.host.get()
-        ),
-    }
     match a.host.get() {
         HostKind::Bottom => desktop::place_above_desktop(hwnd, a.bottom_insert_after()),
         // SAFETY: top of the parent's children → above the desktop icon view.
@@ -222,18 +212,26 @@ pub fn recreate_lost(a: &App) {
         .borrow()
         .iter()
         .enumerate()
-        // SAFETY: IsWindow accepts any handle value.
-        .filter(|(_, c)| {
-            c.hwnd
-                .is_none_or(|h| !unsafe { IsWindow(Some(h)) }.as_bool())
-        })
+        .filter(|(_, c)| needs_recreate(a, c))
         .map(|(i, c)| (i, c.clone()))
         .collect();
     for (i, spec) in todo {
+        if let Some(old) = spec.hwnd.filter(|h| desktop::is_alive(*h)) {
+            log::info!(
+                "container {} re-created for host {:?}",
+                spec.id,
+                a.host.get()
+            );
+            // SAFETY: our own window; its WM_NCDESTROY clears the spec's hwnd.
+            let _ = unsafe { DestroyWindow(old) };
+        }
         let created = create(a, &spec);
         let mut list = a.containers.borrow_mut();
         match created {
-            Ok(h) => list[i].hwnd = Some(h),
+            Ok(h) => {
+                list[i].hwnd = Some(h);
+                list[i].created_as = Some(a.host.get());
+            }
             Err(e) => {
                 list[i].hwnd = None;
                 log::error!("creating container {} failed: {e}", spec.id);
@@ -242,6 +240,30 @@ pub fn recreate_lost(a: &App) {
     }
     if !a.first_frame_logged.replace(true) {
         log::info!("startup_ms={}", a.start.elapsed().as_millis());
+    }
+}
+
+/// A container needs a new window when it has none, the window died with Explorer, it was
+/// created for the other host mode, or (attached) it no longer belongs to the desktop window.
+fn needs_recreate(a: &App, c: &ContainerSpec) -> bool {
+    let Some(h) = c.hwnd.filter(|h| desktop::is_alive(*h)) else {
+        return true;
+    };
+    if c.created_as != Some(a.host.get()) {
+        return true;
+    }
+    match (a.host.get(), a.desktop.get()) {
+        // SAFETY: GetParent accepts any live window.
+        (HostKind::Attached, Some(d)) => unsafe { GetParent(h) }.ok() != Some(d.icons_parent),
+        _ => false,
+    }
+}
+
+/// Drop GPU-bound state so the next render recreates it on the current device.
+pub fn reset_render(hwnd: HWND) {
+    if let Some(wd) = win_data(hwnd) {
+        *wd.target.borrow_mut() = None;
+        *wd.fonts.borrow_mut() = None;
     }
 }
 
@@ -304,11 +326,19 @@ fn render(hwnd: HWND) {
     let dpi = dpi_of(hwnd);
     let m = Metrics::for_dpi(dpi);
     let sr = screen_rect(hwnd);
+    // Before any RefCell borrow: SetWindowRgn synchronously sends WM_WINDOWPOS* to this window.
+    if a.host.get() == HostKind::Attached
+        && wd.region_size.get() != (sr.w, sr.h)
+        && clip_to_glass(hwnd, sr, m)
+    {
+        wd.region_size.set((sr.w, sr.h));
+    }
+    let gpu = a.gpu();
     let mut fonts = wd.fonts.borrow_mut();
     if fonts.as_ref().is_none_or(|f| f.dpi != dpi) {
         match (
-            a.gpu.text_format(13.0 * m.scale, true),
-            a.gpu.text_format(12.0 * m.scale, false),
+            gpu.text_format(13.0 * m.scale, true),
+            gpu.text_format(12.0 * m.scale, false),
         ) {
             (Ok(title), Ok(body)) => *fonts = Some(Fonts { dpi, title, body }),
             (Err(e), _) | (_, Err(e)) => {
@@ -319,13 +349,25 @@ fn render(hwnd: HWND) {
     }
     let Some(f) = fonts.as_ref() else { return };
     let mut target = wd.target.borrow_mut();
+    if target.is_none() {
+        match WindowTarget::new(&gpu, hwnd, sr.w as u32, sr.h as u32) {
+            Ok(t) => *target = Some(t),
+            Err(e) => {
+                log::error!(
+                    "render target for container {} failed (host={:?}): {e}",
+                    wd.id,
+                    a.host.get()
+                );
+                report_if_device_lost(&a, &e);
+                return;
+            }
+        }
+    }
     let Some(t) = target.as_mut() else { return };
     if let Err(e) = t.resize(sr.w as u32, sr.h as u32) {
         log::error!("resize failed: {e}");
+        report_if_device_lost(&a, &e);
         return;
-    }
-    if a.host.get() == HostKind::Attached && wd.region_size.replace((sr.w, sr.h)) != (sr.w, sr.h) {
-        clip_to_glass(hwnd, sr, m);
     }
     let glass_w = sr.w - 2 * m.margin;
     let glass_h = sr.h - 2 * m.margin;
@@ -357,14 +399,34 @@ fn render(hwnd: HWND) {
     .and_then(|_| t.present());
     if let Err(e) = r {
         log::error!("render of container {} failed: {e}", wd.id);
+        report_if_device_lost(&a, &e);
+    }
+}
+
+/// GPU reset / driver update / TDR: ask the app to rebuild the device (handled on the main window).
+fn report_if_device_lost(a: &App, e: &windows::core::Error) {
+    use windows::Win32::Foundation::D2DERR_RECREATE_TARGET;
+    use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET};
+    let c = e.code();
+    if c == DXGI_ERROR_DEVICE_REMOVED || c == DXGI_ERROR_DEVICE_RESET || c == D2DERR_RECREATE_TARGET
+    {
+        // SAFETY: posting to our own window.
+        let _ = unsafe {
+            PostMessageW(
+                Some(a.main.get()),
+                crate::app::WM_APP_DEVICE_LOST,
+                WPARAM(0),
+                LPARAM(0),
+            )
+        };
     }
 }
 
 /// Child windows are not alpha-composited over their parent, so the transparent shadow margin
 /// would show as black. Clip attached containers to the rounded glass shape instead.
-fn clip_to_glass(hwnd: HWND, sr: Rect, m: Metrics) {
+fn clip_to_glass(hwnd: HWND, sr: Rect, m: Metrics) -> bool {
     let d = (GlassStyle::frosted_dark().radius_dip * 2.0 * m.scale).round() as i32;
-    // SAFETY: the region is handed to the system on success (SetWindowRgn takes ownership).
+    // SAFETY: on success the system owns the region; on failure we delete it.
     unsafe {
         let rgn = CreateRoundRectRgn(
             m.margin,
@@ -374,10 +436,17 @@ fn clip_to_glass(hwnd: HWND, sr: Rect, m: Metrics) {
             d,
             d,
         );
+        if rgn.is_invalid() {
+            log::warn!("CreateRoundRectRgn failed for attached container");
+            return false;
+        }
         if SetWindowRgn(hwnd, Some(rgn), true) == 0 {
             log::warn!("SetWindowRgn failed for attached container");
+            let _ = DeleteObject(rgn.into());
+            return false;
         }
     }
+    true
 }
 
 fn hit_test(hwnd: HWND, lp: LPARAM) -> u32 {
@@ -490,7 +559,7 @@ extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
                     let wp_ = &mut *(lp.0 as *mut WINDOWPOS);
                     if a.host.get() == HostKind::Bottom && (wp_.flags & SWP_NOZORDER).0 == 0 {
                         // Pin directly above the desktop, whatever z-order was requested.
-                        wp_.hwndInsertAfter = a.bottom_insert_after().unwrap_or(HWND_TOP);
+                        wp_.hwndInsertAfter = a.bottom_insert_after();
                     }
                 }
                 LRESULT(0)

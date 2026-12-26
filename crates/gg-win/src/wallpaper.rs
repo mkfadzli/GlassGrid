@@ -177,9 +177,13 @@ impl BlurCache {
             if mon.w <= 0 || mon.h <= 0 {
                 continue; // detached monitor
             }
-            let wp = unsafe { dw.GetWallpaper(PCWSTR(hp.as_ptr())) }
-                .map(take_pwstr)
-                .unwrap_or_default();
+            let wp = if std::env::var_os("GG_SIMULATE_NO_WALLPAPER").is_some() {
+                String::new() // diagnostics: behave as a solid-colour background
+            } else {
+                unsafe { dw.GetWallpaper(PCWSTR(hp.as_ptr())) }
+                    .map(take_pwstr)
+                    .unwrap_or_default()
+            };
             match self.build_monitor(&dc, &wic, mon, vs, &wp, fit, bgc) {
                 Ok(has_img) => with_image += usize::from(has_img),
                 Err(e) => log::warn!("wallpaper blur for monitor {i} failed: {e}"),
@@ -217,51 +221,56 @@ impl BlurCache {
             let dst = dc.CreateBitmap(size, None, 0, &props(true))?;
             dc.SetTarget(&src);
             dc.BeginDraw();
-            dc.Clear(Some(&bg));
-            let mut has_img = false;
-            if !wp.is_empty() && std::path::Path::new(wp).exists() {
-                if let Ok((iw, ih)) = image_size(wic, wp) {
-                    let space = if fit == WallpaperFit::Span { vs } else { mon };
-                    let d = wallpaper_dest(iw, ih, space, fit);
-                    // Into this monitor's local, downscaled coordinates.
-                    let (dx, dy) = (down(d.x - mon.x), down(d.y - mon.y));
-                    let (dw_, dh_) = (
-                        (d.w as u32).div_ceil(DOWNSCALE),
-                        (d.h as u32).div_ceil(DOWNSCALE),
-                    );
-                    let img = load_scaled(dc, wic, wp, dw_, dh_)?;
-                    let tiles: Vec<(i32, i32)> = if fit == WallpaperFit::Tile {
-                        (0..bh as i32)
-                            .step_by(dh_.max(1) as usize)
-                            .flat_map(|y| {
-                                (0..bw as i32)
-                                    .step_by(dw_.max(1) as usize)
-                                    .map(move |x| (x, y))
-                            })
-                            .collect()
-                    } else {
-                        vec![(dx, dy)]
-                    };
-                    for (x, y) in tiles {
-                        let r = D2D_RECT_F {
-                            left: x as f32,
-                            top: y as f32,
-                            right: (x + dw_ as i32) as f32,
-                            bottom: (y + dh_ as i32) as f32,
-                        };
-                        dc.DrawBitmap(
-                            &img,
-                            Some(&r),
-                            1.0,
-                            D2D1_INTERPOLATION_MODE_LINEAR,
-                            None,
-                            None,
+            // Always pair EndDraw with BeginDraw, even when decoding fails.
+            let drawn = (|| -> Result<bool> {
+                dc.Clear(Some(&bg));
+                let mut has_img = false;
+                if !wp.is_empty() && std::path::Path::new(wp).exists() {
+                    if let Ok((iw, ih)) = image_size(wic, wp) {
+                        let space = if fit == WallpaperFit::Span { vs } else { mon };
+                        let d = wallpaper_dest(iw, ih, space, fit);
+                        // Into this monitor's local, downscaled coordinates.
+                        let (dx, dy) = (down(d.x - mon.x), down(d.y - mon.y));
+                        let (dw_, dh_) = (
+                            (d.w as u32).div_ceil(DOWNSCALE),
+                            (d.h as u32).div_ceil(DOWNSCALE),
                         );
+                        let img = load_scaled(dc, wic, wp, dw_, dh_)?;
+                        let tiles: Vec<(i32, i32)> = if fit == WallpaperFit::Tile {
+                            (0..bh as i32)
+                                .step_by(dh_.max(1) as usize)
+                                .flat_map(|y| {
+                                    (0..bw as i32)
+                                        .step_by(dw_.max(1) as usize)
+                                        .map(move |x| (x, y))
+                                })
+                                .collect()
+                        } else {
+                            vec![(dx, dy)]
+                        };
+                        for (x, y) in tiles {
+                            let r = D2D_RECT_F {
+                                left: x as f32,
+                                top: y as f32,
+                                right: (x + dw_ as i32) as f32,
+                                bottom: (y + dh_ as i32) as f32,
+                            };
+                            dc.DrawBitmap(
+                                &img,
+                                Some(&r),
+                                1.0,
+                                D2D1_INTERPOLATION_MODE_LINEAR,
+                                None,
+                                None,
+                            );
+                        }
+                        has_img = true;
                     }
-                    has_img = true;
                 }
-            }
-            dc.EndDraw(None, None)?;
+                Ok(has_img)
+            })();
+            let ended = dc.EndDraw(None, None);
+            let has_img = drawn.and_then(|h| ended.map(|_| h))?;
             let fx = dc.CreateEffect(&CLSID_D2D1GaussianBlur)?;
             fx.SetInput(0, &src, true);
             let sd = (BLUR_STD_DEV_PX / DOWNSCALE as f32).to_le_bytes();
