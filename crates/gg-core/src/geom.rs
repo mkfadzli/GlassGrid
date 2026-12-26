@@ -1,7 +1,7 @@
 //! Rectangles, grid snapping and keeping containers reachable on screen.
 //! All values are physical pixels; callers scale DIP values by the monitor DPI first.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Rect {
     pub x: i32,
     pub y: i32,
