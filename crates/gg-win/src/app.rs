@@ -455,6 +455,7 @@ fn demo_config(n: u32) -> Config {
                 title: format!("Container {}", i + 1),
                 rect: Rect::new(wa.x + gap + c * (w + gap), wa.y + gap + r * (h + gap), w, h),
                 items: Vec::new(),
+                theme: Default::default(),
             }
         })
         .collect();

@@ -1,6 +1,6 @@
 //! The saved layout: versioned, validated leniently so one bad entry never loses the rest.
 
-use crate::{BlurKind, ItemRef, Rect};
+use crate::{BlurKind, ItemRef, Rect, ThemeId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -47,6 +47,9 @@ pub struct ContainerCfg {
     pub title: String,
     pub rect: Rect,
     pub items: Vec<ItemRef>,
+    /// Missing in older layouts: Obsidian Glass.
+    #[serde(default)]
+    pub theme: ThemeId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -236,6 +239,15 @@ fn parse_container(
         },
         rect,
         items,
+        theme: match o.get("theme") {
+            None => ThemeId::default(),
+            Some(_) => field(o, "theme").unwrap_or_else(|| {
+                warn.push(format!(
+                    "container #{i} has an unknown theme; using Obsidian Glass"
+                ));
+                ThemeId::default()
+            }),
+        },
     })
 }
 
@@ -306,8 +318,41 @@ mod tests {
                         label: Some("X".into()),
                     },
                 ],
+                theme: ThemeId::CrimsonGlass,
             }],
         }
+    }
+
+    const BOX: &str = r#"{"id":1,"title":"A","rect":{"x":0,"y":0,"w":400,"h":300}"#;
+    const BOX2: &str = r#"{"id":2,"title":"B","rect":{"x":0,"y":0,"w":400,"h":300}"#;
+
+    #[test]
+    fn theme_missing_defaults_and_known_loads() {
+        let (c, w) = parse(&format!(
+            r#"{{"schema_version":1,"containers":[{BOX}}},{BOX2},"theme":"amber-glass"}}]}}"#
+        ));
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(c.containers[0].theme, ThemeId::ObsidianGlass);
+        assert_eq!(c.containers[1].theme, ThemeId::AmberGlass);
+    }
+
+    #[test]
+    fn theme_unknown_keeps_box_with_warning() {
+        let (c, w) = parse(&format!(
+            r#"{{"schema_version":1,"containers":[{BOX},"theme":"Neon"}},{BOX2},"theme":5}}]}}"#
+        ));
+        assert_eq!(c.containers.len(), 2);
+        assert!(c
+            .containers
+            .iter()
+            .all(|b| b.theme == ThemeId::ObsidianGlass));
+        assert_eq!(w.iter().filter(|m| m.contains("theme")).count(), 2, "{w:?}");
+    }
+
+    #[test]
+    fn theme_saved_as_kebab_case() {
+        let j = to_json(&sample()).replace(": ", ":");
+        assert!(j.contains(r#""theme":"crimson-glass""#), "{j}");
     }
 
     fn parse(j: &str) -> (Config, Vec<String>) {

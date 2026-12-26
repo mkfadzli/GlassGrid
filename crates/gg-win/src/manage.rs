@@ -63,6 +63,7 @@ impl App {
                 title: "New container".into(),
                 rect,
                 items: Vec::new(),
+                theme: Default::default(),
             });
             id
         };

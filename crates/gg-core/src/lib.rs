@@ -7,6 +7,7 @@ pub mod icon_cache;
 pub mod items;
 pub mod layout;
 pub mod store;
+pub mod theme;
 
 pub use blur::{choose_blur_source, BlurKind};
 pub use config::{
@@ -24,3 +25,4 @@ pub use items::{
 };
 pub use layout::{clamp_scroll, move_within, ItemGrid};
 pub use store::{backup_now, backups_to_keep, load, save_atomic, Loaded};
+pub use theme::{luminance, Theme, ThemeId};
