@@ -16,7 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::container::{self, ContainerSpec};
 use crate::desktop::{self, DesktopWindows, HostKind};
-use crate::render::Gpu;
+use crate::render::{Gpu, Renderer};
 use crate::wallpaper::BlurCache;
 use crate::{probe, startup, tray, util};
 
@@ -34,6 +34,7 @@ pub struct Options {
     pub blur: BlurKind,
     pub containers: u32,
     pub probe_acrylic: bool,
+    pub renderer: Renderer,
 }
 
 impl Options {
@@ -43,6 +44,7 @@ impl Options {
             blur: BlurKind::Wallpaper,
             containers: 3,
             probe_acrylic: false,
+            renderer: Renderer::Software,
         };
         for a in args {
             match a.split_once('=') {
@@ -59,6 +61,8 @@ impl Options {
                 Some(("--blur", _)) => o.blur = BlurKind::Wallpaper,
                 Some(("--containers", n)) => o.containers = n.parse().unwrap_or(3).clamp(1, 64),
                 None if a == "--probe-acrylic" => o.probe_acrylic = true,
+                Some(("--renderer", "gpu")) => o.renderer = Renderer::Gpu,
+                Some(("--renderer", _)) => o.renderer = Renderer::Software,
                 _ => log::warn!("ignoring unknown argument {a:?}"),
             }
         }
@@ -241,7 +245,7 @@ impl App {
 
     /// Recreate every GPU object after device loss (driver update, TDR, GPU switch).
     fn recover_device(&self) {
-        match Gpu::new() {
+        match Gpu::new(self.opts.renderer) {
             Ok(g) => {
                 log::warn!("GPU device lost; recreated");
                 *self.gpu.borrow_mut() = Rc::new(g);
@@ -382,7 +386,7 @@ pub fn run(opts: Options, start: Instant) -> Result<()> {
     }
     // SAFETY: COM on the UI thread (STA), required by Shell/WIC objects.
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
-    let gpu = Gpu::new()?;
+    let gpu = Gpu::new(opts.renderer)?;
     // SAFETY: registered message name is a static string.
     let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
     let app = Rc::new(App {
@@ -448,14 +452,28 @@ pub fn run(opts: Options, start: Instant) -> Result<()> {
     }
     // SAFETY: out-of-context hook: no DLL injection; callbacks arrive via this thread's message loop.
     let hook = unsafe {
-        SetWinEventHook(
-            EVENT_SYSTEM_FOREGROUND,
-            EVENT_SYSTEM_FOREGROUND,
-            None,
-            Some(foreground_hook),
-            0,
-            0,
-            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+        (
+            SetWinEventHook(
+                EVENT_SYSTEM_FOREGROUND,
+                EVENT_SYSTEM_FOREGROUND,
+                None,
+                Some(foreground_hook),
+                0,
+                0,
+                flags,
+            ),
+            // Win+D minimizes every app; after an Explorer restart it no longer reports the desktop
+            // as foreground, so minimize/restore is the signal that always arrives.
+            SetWinEventHook(
+                EVENT_SYSTEM_MINIMIZESTART,
+                EVENT_SYSTEM_MINIMIZEEND,
+                None,
+                Some(foreground_hook),
+                0,
+                0,
+                flags,
+            ),
         )
     };
     log::info!(
@@ -472,7 +490,8 @@ pub fn run(opts: Options, start: Instant) -> Result<()> {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        let _ = UnhookWinEvent(hook);
+        let _ = UnhookWinEvent(hook.0);
+        let _ = UnhookWinEvent(hook.1);
     }
     log::info!("exit");
     Ok(())

@@ -24,13 +24,14 @@ The executable is `target\release\glassgrid.exe` (unsigned).
 .\target\release\glassgrid.exe --containers=6
 .\target\release\glassgrid.exe --host=attached    # experimental: attach to the desktop window
 .\target\release\glassgrid.exe --blur=none        # tint only, no blur
+.\target\release\glassgrid.exe --renderer=gpu     # hardware GPU instead of the default software renderer
 .\target\release\glassgrid.exe --probe-acrylic    # Phase 1 experiment windows
 ```
 
 - Drag a container by its title to move it; drag an edge or corner to resize (snaps to the icon grid; hold **Shift** for free size).
 - Right-click the tray icon for **Start with Windows** and **Exit**.
 - Log file: `%LOCALAPPDATA%\GlassGrid\logs\glassgrid.log`.
-- Diagnostics environment variables: `GG_FORCE_WARP=1` (software rendering), `GG_FORCE_ATTACH_FAIL=1` (test the fallback).
+- Diagnostics environment variable: `GG_FORCE_ATTACH_FAIL=1` (test the attached-mode fallback).
 
 ## Measure
 

@@ -14,7 +14,20 @@ All numbers below were measured, not estimated. Method: `benchmarks/measure.ps1`
 | Display | 1 monitor, 2560×1440, 125 % scaling |
 | Build | `cargo build --release` (LTO, codegen-units=1, panic=abort, stripped), Rust 1.99.1 |
 
-## Phase 1 results — 2026-12-26
+## Phase 1 final — default configuration (software renderer), 2026-12-26
+
+| Metric | Target | Standard host, 8 containers |
+|---|---|---|
+| Startup (in-process, to first frame) | < 1 s | **105 ms** ✅ |
+| Startup (wall, launch → first frame) | < 1 s | **211 ms** ✅ |
+| Idle CPU over 60 s | < 0.5 % | **0 ms CPU** ✅ |
+| Private memory | < 50 MB | **11.8 MB** ✅ |
+| Working set | — | 45.6 MB (mostly shared system DLLs) |
+| Network endpoints | none | **0 TCP / 0 UDP** ✅ |
+
+Decision (user, 2026-12-26): software rendering (WARP) is the default; `--renderer=gpu` selects the hardware GPU.
+
+## Phase 1 initial results — hardware GPU renderer, 2026-12-26
 
 | Metric | Target | Standard host, 8 containers | Attached host, 8 containers |
 |---|---|---|---|
@@ -46,7 +59,7 @@ allocations are small. The blur cache (stored at ¼ resolution) adds ~7 MB, most
 | Idle CPU | 0 | 0 |
 
 Both kept up with every mouse move in the drag test. Because GlassGrid renders only on change, the software path meets
-the memory target at the cost of more CPU *only while dragging/resizing*. **Decision pending (user).**
+the memory target at the cost of more CPU *only while dragging/resizing*. **Decided: software is the default.**
 
 ## Phase 1 behaviour checks
 
@@ -64,7 +77,8 @@ the memory target at the cost of more CPU *only while dragging/resizing*. **Deci
 | Attached host on build 26300 | ✅ icons parent = `Progman` (24H2+ layout); DirectComposition works in child windows; transparent margin renders black → clipped to rounded region (no shadow in this mode) | screenshots |
 | Attached host forced failure → fallback | ✅ `GG_FORCE_ATTACH_FAIL=1` logs fallback, runs standard host | log |
 | DWM system acrylic on never-active windows | ❌ renders flat grey (no blur); works only on an active normal window | `--probe-acrylic` screenshot |
-| Explorer restart | ⏳ not yet run (it closes the user's open File Explorer windows) | — |
+| Explorer restart, standard host | ✅ survives; tray re-added; blur rebuilt; containers re-pinned above the new desktop; Win+D still works | z-order dump + log |
+| Explorer restart, attached host | ✅ containers re-created inside the new `Progman` | screenshot + log |
 
 ### Findings that changed the design
 1. `HWND_BOTTOM` puts windows *under* the desktop (`Progman`), making them invisible. Containers must sit
@@ -72,3 +86,6 @@ the memory target at the cost of more CPU *only while dragging/resizing*. **Deci
 2. Explorer reorders the desktop window *after* reporting it as foreground, in both directions of Win+D. Containers are
    re-settled by one-shot timers 80 ms and 300 ms after every foreground change (no timers while idle).
 3. System acrylic is unusable for containers → **wallpaper blur is the only blur**; the acrylic option is removed.
+4. After an Explorer restart, Win+D no longer makes the desktop the foreground window. Minimize/restore events
+   (which Win+D always produces) are now also hooked, so re-settling no longer depends on the foreground signal.
+5. The hardware GPU device costs ~50 MB on this driver; WARP meets the memory target (see above).

@@ -30,13 +30,21 @@ pub struct Gpu {
     pub dwrite: IDWriteFactory,
 }
 
-fn create_d3d() -> Result<ID3D11Device> {
+/// Which Direct3D device renders the glass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Renderer {
+    /// WARP software rasterizer (default): ~13 MB private vs ~60 MB for a GPU driver; GlassGrid
+    /// only redraws on change, so the extra CPU is spent only while dragging/resizing.
+    Software,
+    /// Hardware GPU (falls back to software if unavailable).
+    Gpu,
+}
+
+fn create_d3d(renderer: Renderer) -> Result<ID3D11Device> {
     let mut last = None;
-    // GG_FORCE_WARP=1 selects the software rasterizer (diagnostics / memory comparison).
-    let drivers: &[_] = if std::env::var_os("GG_FORCE_WARP").is_some() {
-        &[D3D_DRIVER_TYPE_WARP]
-    } else {
-        &[D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP]
+    let drivers: &[_] = match renderer {
+        Renderer::Software => &[D3D_DRIVER_TYPE_WARP, D3D_DRIVER_TYPE_HARDWARE],
+        Renderer::Gpu => &[D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP],
     };
     for &driver in drivers {
         let mut dev = None;
@@ -64,8 +72,8 @@ fn create_d3d() -> Result<ID3D11Device> {
 }
 
 impl Gpu {
-    pub fn new() -> Result<Self> {
-        let d3d = create_d3d()?;
+    pub fn new(renderer: Renderer) -> Result<Self> {
+        let d3d = create_d3d(renderer)?;
         let dxgi: IDXGIDevice = d3d.cast()?;
         // SAFETY: plain factory creation calls with valid arguments.
         unsafe {

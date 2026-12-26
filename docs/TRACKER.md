@@ -6,7 +6,7 @@ Last updated: 2026-12-26 · Branch: `phase1-poc`
 
 | Phase | Status |
 |---|---|
-| 1 — Technical proof of concept | **Done except Explorer-restart check**: see `docs/benchmarks.md` |
+| 1 — Technical proof of concept | **Done** — all checks and targets met; see `docs/benchmarks.md` |
 | 2 — Core functionality (multiple containers model, grid engine, drag-and-drop, launching, icons, persistence) | Pending (plan to be written after Phase 1 sign-off) |
 | 3 — Visual design (themes, customization panel, presets, animations) | Pending |
 | 4 — Advanced desktop integration (multi-monitor, DPI, layouts, context menus, full tray, snapping, hotkeys) | Pending |
@@ -24,10 +24,10 @@ Last updated: 2026-12-26 · Branch: `phase1-poc`
 - Acrylic probe, benchmark script, measurements.
 
 ## Pending in Phase 1
-- [ ] Explorer restart test in both host modes (needs the user's OK: it closes open File Explorer windows).
+- None. Explorer restart verified in both host modes.
 
 ## Known issues
-- Private memory ≈ 62 MB with the hardware GPU device (target < 50 MB). Software rendering (WARP) measures 12.5 MB. Decision pending.
+- With `--renderer=gpu`, private memory is ≈ 62 MB (GPU driver baseline). Default software renderer: 11.8 MB.
 - Win+D in standard mode: containers reappear ≈ 95 ms after the keypress (brief flicker).
 - Attached mode: no drop shadow (child windows can't be alpha-composited over the desktop; clipped to the rounded shape).
 - Attached mode startup is slower (≈ 0.7 s) due to cross-process work with Explorer's desktop window.
@@ -44,5 +44,5 @@ Last updated: 2026-12-26 · Branch: `phase1-poc`
 |---|---|
 | Attached host relies on the undocumented desktop window hierarchy | Mitigated: off by default, detection + fallback; verified on build 26300 |
 | Cross-process parent/child (attached) joins input queues with Explorer, so a hung Explorer can stall GlassGrid input | Open; standard host avoids it |
-| Memory target on GPU path | Open (see Known issues) |
+| Memory target | Met with the default software renderer (11.8 MB) |
 | Accessibility of custom-drawn UI (AccessKit) | Phase 5 |
