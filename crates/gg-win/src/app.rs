@@ -374,6 +374,10 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             }
             LRESULT(0)
         }
+        WM_MENUSELECT => {
+            crate::menu::on_menu_select(wp);
+            LRESULT(0)
+        }
         WM_APP_DEVICE_LOST => {
             a.recover_device();
             LRESULT(0)

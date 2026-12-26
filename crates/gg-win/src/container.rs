@@ -632,7 +632,10 @@ fn render(hwnd: HWND) {
         body: &body,
     };
     let blur_cache = a.blur.borrow();
-    let slice = (theme.blur && a.blur_kind.get() == BlurKind::Wallpaper)
+    // Attached boxes are child windows and cannot show the desktop through them (they would be
+    // black), so they keep the wallpaper backdrop even for a no-blur theme.
+    let backdrop = theme.blur || a.host.get() == HostKind::Attached;
+    let slice = (backdrop && a.blur_kind.get() == BlurKind::Wallpaper)
         .then(|| blur_cache.slice_for(sr))
         .flatten();
     let r = glass::draw(
@@ -736,7 +739,24 @@ fn on_context_menu(hwnd: HWND, lp: LPARAM) {
             y: r.y + r.h / 8,
         };
     }
-    match crate::menu::container_menu(a.main.get(), pt) {
+    let saved = a
+        .config
+        .borrow()
+        .container(id)
+        .map(|c| c.theme)
+        .unwrap_or_default();
+    match crate::menu::container_menu(a.main.get(), pt, saved, hwnd) {
+        Ok(cmd) if crate::menu::theme_for_cmd(cmd).is_some() => {
+            if let Some(t) = crate::menu::theme_for_cmd(cmd) {
+                a.set_theme(id, t);
+            }
+            set_preview(hwnd, None);
+            crate::menu::restore_foreground();
+        }
+        Ok(crate::menu::CMD_THEME_ALL) => {
+            a.apply_theme_to_all(id);
+            crate::menu::restore_foreground();
+        }
         Ok(crate::menu::CMD_RENAME) => a.rename_container(id),
         Ok(crate::menu::CMD_DELETE) => a.delete_container(id),
         Ok(crate::menu::CMD_NEW) => {
