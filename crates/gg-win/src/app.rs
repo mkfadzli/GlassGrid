@@ -374,6 +374,10 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             }
             LRESULT(0)
         }
+        crate::folderbox::WM_APP_FOLDER_CHANGED => {
+            crate::folderbox::sync_all(&a);
+            LRESULT(0)
+        }
         WM_MENUSELECT => {
             crate::menu::on_menu_select(wp);
             LRESULT(0)
@@ -479,7 +483,7 @@ pub fn run(cli: Cli, start: Instant) -> Result<()> {
         return Ok(());
     }
     let paths = store::paths();
-    let (config, persist, notice, fresh, save_now) = match cli.demo_containers {
+    let (config, persist, notice, _fresh, save_now) = match cli.demo_containers {
         Some(n) => (demo_config(n), Persist::Demo, None, false, false),
         None => {
             let st = store::load_startup(&paths, container::min_size_px(util::system_dpi()));
@@ -568,15 +572,15 @@ pub fn run(cli: Cli, start: Instant) -> Result<()> {
     tray::add(app.main.get());
     app.resolve_host();
     app.rebuild_blur();
+    // Before any box draws: the icon loader would otherwise hold shortcuts open mid-move.
+    if persist == Persist::Normal {
+        crate::folderbox::migrate_old_shortcuts(&app);
+    }
     container::recreate_lost(&app);
-    if fresh && persist == Persist::Normal {
-        let id = app.new_container();
-        if let Some(c) = app.config.borrow_mut().container_mut(id) {
-            c.title = "Apps".into();
-        }
-        if let Some(h) = container::find_hwnd(&app, id) {
-            container::set_title(h, "Apps");
-        }
+    if persist == Persist::Normal {
+        // The Apps box replaces the empty "Apps" group a fresh layout used to get.
+        crate::folderbox::ensure_apps_box(&app);
+        crate::folderbox::start_watcher(app.main.get(), crate::folderbox::apps_dir());
     }
     if save_now {
         app.dirty.set(true);

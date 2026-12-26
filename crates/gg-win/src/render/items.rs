@@ -1,4 +1,5 @@
-//! Draws container items: icon only (or placeholder), hover and drop marker. Names are in tooltips.
+//! Draws container items: icon (or placeholder), hover and drop marker. Group boxes show names in
+//! tooltips; folder boxes also draw them under each icon, like the desktop.
 use gg_core::Rect;
 use windows::core::Result;
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
@@ -15,6 +16,8 @@ pub struct ItemView<'a> {
     /// Target missing (deleted file, unplugged drive): drawn faded.
     pub dim: bool,
     pub hover: bool,
+    /// Selected (folder boxes): the desktop's translucent blue highlight.
+    pub selected: bool,
 }
 
 pub struct ItemsFrame<'a> {
@@ -31,7 +34,13 @@ pub struct ItemsFrame<'a> {
     /// The theme's text colour (RGB): hint text, hover and placeholder washes use it, so they
     /// stay visible on light themes.
     pub ink: [f32; 3],
+    /// Names drawn under the icons (one per view), or `None` for icon-only cells.
+    pub labels: Option<&'a [String]>,
 }
+
+/// Labelled cells: space above the icon and between icon and name (DIP).
+const LABEL_TOP_DIP: f32 = 3.0;
+const LABEL_GAP_DIP: f32 = 2.0;
 
 fn color(r: f32, g: f32, b: f32, a: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F { r, g, b, a }
@@ -88,7 +97,12 @@ fn draw_text(
 }
 
 /// Draw the item layer. Must be called between BeginDraw and EndDraw.
-pub fn draw(dc: &ID2D1DeviceContext, f: &ItemsFrame, hint_fmt: &IDWriteTextFormat) -> Result<()> {
+pub fn draw(
+    dc: &ID2D1DeviceContext,
+    f: &ItemsFrame,
+    hint_fmt: &IDWriteTextFormat,
+    label_fmt: &IDWriteTextFormat,
+) -> Result<()> {
     let s = f.scale;
     // SAFETY: inside BeginDraw; the clip is pushed and popped within this function.
     unsafe {
@@ -100,13 +114,14 @@ pub fn draw(dc: &ID2D1DeviceContext, f: &ItemsFrame, hint_fmt: &IDWriteTextForma
             let [ir, ig, ib] = f.ink;
             let hover = dc.CreateSolidColorBrush(&color(ir, ig, ib, 0.10), None)?;
             let placeholder = dc.CreateSolidColorBrush(&color(ir, ig, ib, 0.14), None)?;
-            for v in f.views {
+            let selected = dc.CreateSolidColorBrush(&color(0.40, 0.62, 1.0, 0.32), None)?;
+            for (i, v) in f.views.iter().enumerate() {
                 let c = v.cell;
                 if c.bottom() < f.clip.y || c.y > f.clip.bottom() {
                     continue;
                 }
                 let (l, t, r, b) = (c.x as f32, c.y as f32, c.right() as f32, c.bottom() as f32);
-                if v.hover {
+                if v.hover || v.selected {
                     let p = 2.0 * s;
                     dc.FillRoundedRectangle(
                         &D2D1_ROUNDED_RECT {
@@ -114,12 +129,29 @@ pub fn draw(dc: &ID2D1DeviceContext, f: &ItemsFrame, hint_fmt: &IDWriteTextForma
                             radiusX: 6.0 * s,
                             radiusY: 6.0 * s,
                         },
-                        &hover,
+                        if v.selected { &selected } else { &hover },
                     );
                 }
                 let icon = f.icon;
+                let label = f.labels.and_then(|ls| ls.get(i));
                 let ix = (l + (c.w as f32 - icon) / 2.0).round();
-                let iy = (t + (c.h as f32 - icon) / 2.0).round();
+                let iy = match label {
+                    // Labelled cell: icon near the top, name below (like the desktop).
+                    Some(_) => (t + LABEL_TOP_DIP * s).round(),
+                    None => (t + (c.h as f32 - icon) / 2.0).round(),
+                };
+                if let Some(name) = label {
+                    let top = iy + icon + LABEL_GAP_DIP * s;
+                    let alpha = if v.dim { 0.5 } else { 1.0 };
+                    draw_text(
+                        dc,
+                        name,
+                        label_fmt,
+                        rf(l + 2.0 * s, top, r - 2.0 * s, b - 2.0 * s),
+                        alpha,
+                        f.ink,
+                    )?;
+                }
                 let dest = rf(ix, iy, ix + icon, iy + icon);
                 let alpha = if v.dim { 0.45 } else { 1.0 };
                 match v.icon {

@@ -147,7 +147,7 @@ pub const APPS_ICON_DIP: f32 = 33.6;
 
 /// Cell (w, h) in DIP for an icon with its name underneath, sized like the desktop's.
 pub fn labelled_cell(icon_dip: f32) -> (f32, f32) {
-    (icon_dip * 2.25, icon_dip + 36.0)
+    (icon_dip * 2.25, icon_dip + 40.0)
 }
 
 pub fn cell_px(icon_dip: u32, scale: f32) -> i32 {
@@ -301,7 +301,7 @@ mod tests {
     fn labelled_cell_at_apps_size() {
         let (w, h) = labelled_cell(APPS_ICON_DIP);
         assert!(
-            (w - 75.6).abs() < 0.01 && (h - 69.6).abs() < 0.01,
+            (w - 75.6).abs() < 0.01 && (h - 73.6).abs() < 0.01,
             "{w} {h}"
         );
     }

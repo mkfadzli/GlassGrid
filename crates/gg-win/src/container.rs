@@ -3,8 +3,8 @@
 use std::cell::{Cell, RefCell};
 
 use gg_core::{
-    cell_px, clamp_to_work_areas, icon_for_height_px, snap_auto_size_px, BlurKind, Rect, ThemeId,
-    AUTO_ROWS, ICON_MIN_DIP,
+    cell_px, clamp_to_work_areas, icon_for_height_px, labelled_cell, snap_auto_size_px, BlurKind,
+    ContainerKind, Rect, ThemeId, APPS_ICON_DIP, AUTO_ROWS, ICON_MIN_DIP,
 };
 use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -60,6 +60,8 @@ struct Fonts {
     title: IDWriteTextFormat,
     body: IDWriteTextFormat,
     hint: IDWriteTextFormat,
+    /// Names under icons (folder boxes).
+    label: IDWriteTextFormat,
 }
 
 /// Per-window state stored in GWLP_USERDATA.
@@ -76,6 +78,8 @@ struct Win {
     preview: Cell<Option<ThemeId>>,
     /// Insert index shown while something is dragged over the container.
     marker: Cell<Option<usize>>,
+    /// Folder box: fixed icon size (DIP) with names underneath; `None` for group boxes.
+    folder_icon: Option<f32>,
 }
 
 #[derive(Clone, Copy)]
@@ -84,6 +88,8 @@ struct Metrics {
     margin: i32,
     grip: i32,
     title: i32,
+    /// Fixed icon size (DIP) with labelled cells (folder boxes); `None`: height decides.
+    fixed_icon: Option<f32>,
 }
 
 impl Metrics {
@@ -95,6 +101,14 @@ impl Metrics {
             margin: px(MARGIN_DIP),
             grip: px(GRIP_DIP),
             title: px(TITLE_DIP),
+            fixed_icon: None,
+        }
+    }
+    /// Metrics of a container window (its DPI and kind).
+    fn of(hwnd: HWND) -> Self {
+        Self {
+            fixed_icon: win_data(hwnd).and_then(|w| w.folder_icon),
+            ..Self::for_dpi(dpi_of(hwnd))
         }
     }
     fn px(&self, dip: f32) -> i32 {
@@ -108,25 +122,51 @@ impl Metrics {
             2 * self.margin + self.title + 2 * pad,
         )
     }
-    /// Icon size (DIP) for a window of this size: 5 rows fit the content height.
-    fn icon_dip(&self, size: (i32, i32)) -> u32 {
-        icon_for_height_px(size.1 - self.chrome().1, self.scale)
+    /// Icon edge (px) for a window of this size: fixed for folder boxes, else 5 rows fit the
+    /// content height.
+    fn icon_px(&self, size: (i32, i32)) -> u32 {
+        match self.fixed_icon {
+            Some(d) => self.px(d) as u32,
+            None => self.px(icon_for_height_px(size.1 - self.chrome().1, self.scale) as f32) as u32,
+        }
+    }
+    /// Cell (w, h) in px.
+    fn cell(&self, size: (i32, i32)) -> (i32, i32) {
+        match self.fixed_icon {
+            Some(d) => {
+                let (w, h) = labelled_cell(d);
+                (self.px(w), self.px(h))
+            }
+            None => {
+                let c = cell_px(
+                    icon_for_height_px(size.1 - self.chrome().1, self.scale),
+                    self.scale,
+                );
+                (c, c)
+            }
+        }
     }
     fn item_metrics(&self, size: (i32, i32)) -> crate::items::GridMetrics {
-        let cell = cell_px(self.icon_dip(size), self.scale);
+        let (cell_w, cell_h) = self.cell(size);
         crate::items::GridMetrics {
             margin: self.margin,
             title: self.title,
             padding: self.px(PADDING_DIP),
-            cell_w: cell,
-            cell_h: cell,
+            cell_w,
+            cell_h,
         }
     }
-    /// Smallest window: one cell of the smallest icon.
+    /// Smallest window: one cell (of the smallest icon, for group boxes).
     fn min_window(&self) -> (i32, i32) {
-        let cell = cell_px(ICON_MIN_DIP, self.scale);
+        let (w, h) = match self.fixed_icon {
+            Some(_) => self.cell((0, 0)),
+            None => (
+                cell_px(ICON_MIN_DIP, self.scale),
+                cell_px(ICON_MIN_DIP, self.scale),
+            ),
+        };
         let (cw, ch) = self.chrome();
-        (cell + cw, cell + ch)
+        (w + cw, h + ch)
     }
 }
 
@@ -136,6 +176,17 @@ pub fn size_for_cells(dpi: u32, cols: u32) -> (i32, i32) {
     let cell = cell_px(NEW_ICON_DIP, m.scale);
     let (cw, ch) = m.chrome();
     (cell * cols as i32 + cw, cell * AUTO_ROWS as i32 + ch)
+}
+
+/// Window size for `cols` × `rows` labelled cells of `icon_dip` icons (a new Apps box).
+pub fn size_for_labelled(dpi: u32, cols: u32, rows: u32, icon_dip: f32) -> (i32, i32) {
+    let m = Metrics {
+        fixed_icon: Some(icon_dip),
+        ..Metrics::for_dpi(dpi)
+    };
+    let (w, h) = m.cell((0, 0));
+    let (cw, ch) = m.chrome();
+    (w * cols as i32 + cw, h * rows as i32 + ch)
 }
 
 /// Smallest window size (one cell), for validating saved layouts.
@@ -158,7 +209,7 @@ pub fn id_of(hwnd: HWND) -> Option<u64> {
 pub fn item_grid_of(hwnd: HWND) -> gg_core::ItemGrid {
     let r = screen_rect(hwnd);
     let size = (r.w, r.h);
-    crate::items::grid_for(size, Metrics::for_dpi(dpi_of(hwnd)).item_metrics(size))
+    crate::items::grid_for(size, Metrics::of(hwnd).item_metrics(size))
 }
 
 pub fn scroll_of(a: &App, id: u64) -> i32 {
@@ -311,6 +362,8 @@ fn create(a: &App, cfg: &gg_core::ContainerCfg) -> Result<HWND> {
         region_radius: Cell::new(0.0),
         preview: Cell::new(None),
         marker: Cell::new(None),
+        folder_icon: (cfg.kind == ContainerKind::Folder)
+            .then(|| cfg.icon_dip.unwrap_or(APPS_ICON_DIP)),
     }));
     let attached = a.host.get() == HostKind::Attached;
     let (style, ex, parent) = match (attached, a.desktop.get()) {
@@ -461,7 +514,7 @@ fn move_to(a: &App, hwnd: HWND, r: Rect) {
 /// Keep a container's title reachable on the current monitors; returns its final screen rect.
 fn clamp_one(a: &App, hwnd: HWND) -> Rect {
     let r = screen_rect(hwnd);
-    let m = Metrics::for_dpi(dpi_of(hwnd));
+    let m = Metrics::of(hwnd);
     let c = clamp_to_work_areas(r, &crate::util::work_areas(), m.margin + m.title);
     if c != r {
         log::info!("container moved back on screen: {r:?} -> {c:?}");
@@ -502,7 +555,7 @@ fn render(hwnd: HWND) {
         return;
     };
     let dpi = dpi_of(hwnd);
-    let m = Metrics::for_dpi(dpi);
+    let m = Metrics::of(hwnd);
     let sr = screen_rect(hwnd);
     let theme = theme_of(hwnd).theme();
     // Before any RefCell borrow: SetWindowRgn synchronously sends WM_WINDOWPOS* to this window.
@@ -522,6 +575,7 @@ fn render(hwnd: HWND) {
                 title: gpu.text_format(13.0 * m.scale, true)?,
                 body: gpu.text_format(12.0 * m.scale, false)?,
                 hint: gpu.wrapped_format(12.0 * m.scale, true)?,
+                label: gpu.wrapped_format(12.0 * m.scale, false)?,
             })
         })();
         match made {
@@ -584,7 +638,13 @@ fn render(hwnd: HWND) {
         })
         .unwrap_or_default();
     let hovered = crate::interact::hovered(hwnd);
-    let icon_px = m.px(m.icon_dip((sr.w, sr.h)) as f32) as u32;
+    let icon_px = m.icon_px((sr.w, sr.h));
+    let labelled = m.fixed_icon.is_some();
+    let labels: Vec<String> = if labelled {
+        items.iter().map(|(_, l, _, _)| l.clone()).collect()
+    } else {
+        Vec::new()
+    };
     let request = !wd.in_size_move.get();
     let (icons, missing): (Vec<_>, Vec<bool>) = {
         let mut st = a.icon_state.borrow_mut();
@@ -606,6 +666,7 @@ fn render(hwnd: HWND) {
                 icon: icon.as_ref(),
                 dim: *dim,
                 hover: hovered == Some(i),
+                selected: false,
             },
         )
         .collect();
@@ -617,7 +678,12 @@ fn render(hwnd: HWND) {
         views: &views,
         clip: grid.area,
         marker,
-        empty_hint: Some("Drag shortcuts, files or folders here"),
+        empty_hint: Some(if labelled {
+            "App shortcuts appear here"
+        } else {
+            "Drag shortcuts, files or folders here"
+        }),
+        labels: labelled.then_some(labels.as_slice()),
         scale: m.scale,
         icon: icon_px as f32,
         ink: [theme.text[0], theme.text[1], theme.text[2]],
@@ -645,7 +711,7 @@ fn render(hwnd: HWND) {
         slice,
         &f.title,
         &f.body,
-        &|dc| crate::render::items::draw(dc, &items_frame, &f.hint),
+        &|dc| crate::render::items::draw(dc, &items_frame, &f.hint, &f.label),
     )
     .and_then(|_| t.present());
     if let Err(e) = r {
@@ -704,7 +770,7 @@ fn hit_test(hwnd: HWND, lp: LPARAM) -> u32 {
     let x = (lp.0 & 0xFFFF) as i16 as i32;
     let y = ((lp.0 >> 16) & 0xFFFF) as i16 as i32;
     let r = screen_rect(hwnd);
-    let m = Metrics::for_dpi(dpi_of(hwnd));
+    let m = Metrics::of(hwnd);
     let (lx, ly) = (x - r.x, y - r.y);
     let e = m.margin + m.grip;
     let (left, right) = (lx < e, lx >= r.w - e);
@@ -769,9 +835,10 @@ fn on_context_menu(hwnd: HWND, lp: LPARAM) {
 
 /// Snap the rect being dragged (WM_SIZING) to the grid, keeping the opposite edge fixed.
 fn on_sizing(hwnd: HWND, edge: u32, r: &mut RECT) {
-    let m = Metrics::for_dpi(dpi_of(hwnd));
+    let m = Metrics::of(hwnd);
     // SAFETY: simple key state query.
-    let free = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+    // Folder boxes keep a fixed icon size, so they resize freely.
+    let free = m.fixed_icon.is_some() || unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
     let (cw, ch) = m.chrome();
     let (min_w, min_h) = m.min_window();
     let (w, h) = if free {
@@ -823,7 +890,7 @@ extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
             WM_NCHITTEST => LRESULT(hit_test(hwnd, lp) as isize),
             WM_GETMINMAXINFO => {
                 let mm = &mut *(lp.0 as *mut MINMAXINFO);
-                let m = Metrics::for_dpi(dpi_of(hwnd));
+                let m = Metrics::of(hwnd);
                 let (w, h) = m.min_window();
                 mm.ptMinTrackSize = POINT { x: w, y: h };
                 LRESULT(0)
