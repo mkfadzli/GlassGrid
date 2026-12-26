@@ -1,0 +1,501 @@
+//! A glass container window: hit-testing for move/resize, grid snapping, no activation,
+//! z-order pinning (standard host) or desktop parenting (experimental host), and rendering.
+use std::cell::{Cell, RefCell};
+
+use gg_core::{clamp_to_work_areas, grid_dims, snap_size, BlurKind, GridSpec, Rect};
+use windows::core::{w, Result, PCWSTR};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
+use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, MapWindowPoints, PAINTSTRUCT};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_SHIFT};
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+use crate::app::{app, App};
+use crate::desktop::{self, HostKind};
+use crate::render::glass::{self, Frame, GlassStyle};
+use crate::render::target::WindowTarget;
+use crate::util::rect_from;
+
+const CLASS: PCWSTR = w!("GlassGridContainer");
+
+/// Layout metrics in DIPs (scaled by the window's DPI at use).
+const MARGIN_DIP: f32 = 10.0; // transparent band for shadow + resize grip
+const GRIP_DIP: f32 = 5.0; // resize zone extends this far inside the glass edge
+const TITLE_DIP: f32 = 32.0;
+const CELL_W_DIP: f32 = 80.0;
+const CELL_H_DIP: f32 = 90.0;
+const PADDING_DIP: f32 = 8.0;
+
+/// Persistent description of a container (survives window re-creation).
+#[derive(Debug, Clone)]
+pub struct ContainerSpec {
+    pub id: u32,
+    pub title: String,
+    /// Window rect in screen pixels.
+    pub rect: Rect,
+    pub hwnd: Option<HWND>,
+}
+
+struct Fonts {
+    dpi: u32,
+    title: IDWriteTextFormat,
+    body: IDWriteTextFormat,
+}
+
+/// Per-window state stored in GWLP_USERDATA.
+struct Win {
+    id: u32,
+    title: String,
+    target: RefCell<Option<WindowTarget>>,
+    fonts: RefCell<Option<Fonts>>,
+    in_size_move: Cell<bool>,
+}
+
+#[derive(Clone, Copy)]
+struct Metrics {
+    scale: f32,
+    margin: i32,
+    grip: i32,
+    title: i32,
+}
+
+impl Metrics {
+    fn for_dpi(dpi: u32) -> Self {
+        let s = dpi.max(96) as f32 / 96.0;
+        let px = |d: f32| (d * s).round() as i32;
+        Self {
+            scale: s,
+            margin: px(MARGIN_DIP),
+            grip: px(GRIP_DIP),
+            title: px(TITLE_DIP),
+        }
+    }
+    fn grid(&self) -> GridSpec {
+        let px = |d: f32| (d * self.scale).round() as i32;
+        GridSpec {
+            cell_w: px(CELL_W_DIP),
+            cell_h: px(CELL_H_DIP),
+            padding: px(PADDING_DIP),
+            title_h: self.title,
+        }
+    }
+}
+
+fn win_data(hwnd: HWND) -> Option<&'static Win> {
+    // SAFETY: GWLP_USERDATA holds a Box<Win> pointer set in WM_NCCREATE and cleared in WM_NCDESTROY.
+    let p = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const Win;
+    // SAFETY: non-null pointer is a live Box<Win> owned by this window.
+    (!p.is_null()).then(|| unsafe { &*p })
+}
+
+fn dpi_of(hwnd: HWND) -> u32 {
+    // SAFETY: valid window handle.
+    unsafe { GetDpiForWindow(hwnd) }.max(96)
+}
+
+fn screen_rect(hwnd: HWND) -> Rect {
+    let mut r = RECT::default();
+    // SAFETY: out-param valid.
+    let _ = unsafe { GetWindowRect(hwnd, &mut r) };
+    rect_from(r)
+}
+
+pub fn register_class(hinst: HINSTANCE) -> Result<()> {
+    let wc = WNDCLASSEXW {
+        cbSize: size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(proc_),
+        hInstance: hinst,
+        // SAFETY: stock cursor.
+        hCursor: unsafe { LoadCursorW(None, IDC_ARROW) }?,
+        lpszClassName: CLASS,
+        ..Default::default()
+    };
+    // SAFETY: class struct fully initialized.
+    if unsafe { RegisterClassExW(&wc) } == 0 {
+        return Err(windows::core::Error::from_thread());
+    }
+    Ok(())
+}
+
+/// Convert a screen rect into the coordinate space used by SetWindowPos for this host.
+fn to_host_coords(a: &App, r: Rect) -> Rect {
+    match (a.host.get(), a.desktop.get()) {
+        (HostKind::Attached, Some(d)) => {
+            let mut pts = [POINT { x: r.x, y: r.y }];
+            // SAFETY: maps one point from screen to the parent's client space.
+            unsafe { MapWindowPoints(None, Some(d.icons_parent), &mut pts) };
+            Rect::new(pts[0].x, pts[0].y, r.w, r.h)
+        }
+        _ => r,
+    }
+}
+
+fn create(a: &App, spec: &ContainerSpec) -> Result<HWND> {
+    let data = Box::into_raw(Box::new(Win {
+        id: spec.id,
+        title: spec.title.clone(),
+        target: RefCell::new(None),
+        fonts: RefCell::new(None),
+        in_size_move: Cell::new(false),
+    }));
+    let attached = a.host.get() == HostKind::Attached;
+    let (style, ex, parent) = match (attached, a.desktop.get()) {
+        (true, Some(d)) => (
+            WS_CHILD | WS_CLIPSIBLINGS,
+            WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP,
+            Some(d.icons_parent),
+        ),
+        _ => (
+            WS_POPUP,
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP,
+            None,
+        ),
+    };
+    let r = to_host_coords(a, spec.rect);
+    let title: Vec<u16> = spec.title.encode_utf16().chain([0]).collect();
+    // SAFETY: class registered; `data` ownership passes to the window (freed in WM_NCDESTROY).
+    let hwnd = unsafe {
+        CreateWindowExW(
+            ex,
+            CLASS,
+            PCWSTR(title.as_ptr()),
+            style,
+            r.x,
+            r.y,
+            r.w,
+            r.h,
+            parent,
+            None,
+            None,
+            Some(data as *const _),
+        )
+    };
+    // On failure the box is intentionally leaked: if WM_NCCREATE ran, WM_NCDESTROY already freed it,
+    // and we cannot tell which happened. A few bytes per failed creation is the safe trade.
+    let hwnd = hwnd?;
+    let target = WindowTarget::new(&a.gpu, hwnd, spec.rect.w as u32, spec.rect.h as u32);
+    match target {
+        Ok(t) => {
+            if let Some(wd) = win_data(hwnd) {
+                *wd.target.borrow_mut() = Some(t);
+            }
+        }
+        Err(e) => log::error!(
+            "render target for container {} failed (host={:?}): {e}",
+            spec.id,
+            a.host.get()
+        ),
+    }
+    match a.host.get() {
+        HostKind::Bottom => desktop::place_above_desktop(hwnd, a.bottom_insert_after()),
+        // SAFETY: top of the parent's children → above the desktop icon view.
+        HostKind::Attached => unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOP),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        },
+    }
+    // SAFETY: show without activation.
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
+    render(hwnd);
+    Ok(hwnd)
+}
+
+/// (Re)create every container whose window is missing (first start, Explorer restart in attached mode).
+pub fn recreate_lost(a: &App) {
+    let todo: Vec<(usize, ContainerSpec)> = a
+        .containers
+        .borrow()
+        .iter()
+        .enumerate()
+        // SAFETY: IsWindow accepts any handle value.
+        .filter(|(_, c)| {
+            c.hwnd
+                .is_none_or(|h| !unsafe { IsWindow(Some(h)) }.as_bool())
+        })
+        .map(|(i, c)| (i, c.clone()))
+        .collect();
+    for (i, spec) in todo {
+        let created = create(a, &spec);
+        let mut list = a.containers.borrow_mut();
+        match created {
+            Ok(h) => list[i].hwnd = Some(h),
+            Err(e) => {
+                list[i].hwnd = None;
+                log::error!("creating container {} failed: {e}", spec.id);
+            }
+        }
+    }
+    if !a.first_frame_logged.replace(true) {
+        log::info!("startup_ms={}", a.start.elapsed().as_millis());
+    }
+}
+
+fn move_to(a: &App, hwnd: HWND, r: Rect) {
+    let hr = to_host_coords(a, r);
+    // SAFETY: our window.
+    let _ = unsafe {
+        SetWindowPos(
+            hwnd,
+            None,
+            hr.x,
+            hr.y,
+            hr.w,
+            hr.h,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    };
+}
+
+/// Keep a container's title reachable on the current monitors; returns its final screen rect.
+fn clamp_one(a: &App, hwnd: HWND) -> Rect {
+    let r = screen_rect(hwnd);
+    let m = Metrics::for_dpi(dpi_of(hwnd));
+    let c = clamp_to_work_areas(r, &crate::util::work_areas(), m.margin + m.title);
+    if c != r {
+        log::info!("container moved back on screen: {r:?} -> {c:?}");
+        move_to(a, hwnd, c);
+    }
+    c
+}
+
+pub fn clamp_all(a: &App) {
+    for h in a.container_hwnds() {
+        let r = clamp_one(a, h);
+        remember_rect(a, h, r);
+    }
+}
+
+pub fn invalidate_all(a: &App) {
+    for h in a.container_hwnds() {
+        render(h);
+    }
+}
+
+fn remember_rect(a: &App, hwnd: HWND, r: Rect) {
+    if let Some(c) = a
+        .containers
+        .borrow_mut()
+        .iter_mut()
+        .find(|c| c.hwnd == Some(hwnd))
+    {
+        c.rect = r;
+    }
+}
+
+fn render(hwnd: HWND) {
+    let (Some(a), Some(wd)) = (app(), win_data(hwnd)) else {
+        return;
+    };
+    let dpi = dpi_of(hwnd);
+    let m = Metrics::for_dpi(dpi);
+    let sr = screen_rect(hwnd);
+    let mut fonts = wd.fonts.borrow_mut();
+    if fonts.as_ref().is_none_or(|f| f.dpi != dpi) {
+        match (
+            a.gpu.text_format(13.0 * m.scale, true),
+            a.gpu.text_format(12.0 * m.scale, false),
+        ) {
+            (Ok(title), Ok(body)) => *fonts = Some(Fonts { dpi, title, body }),
+            (Err(e), _) | (_, Err(e)) => {
+                log::error!("font creation failed: {e}");
+                return;
+            }
+        }
+    }
+    let Some(f) = fonts.as_ref() else { return };
+    let mut target = wd.target.borrow_mut();
+    let Some(t) = target.as_mut() else { return };
+    if let Err(e) = t.resize(sr.w as u32, sr.h as u32) {
+        log::error!("resize failed: {e}");
+        return;
+    }
+    let glass_w = sr.w - 2 * m.margin;
+    let glass_h = sr.h - 2 * m.margin;
+    let (cols, rows) = grid_dims(glass_w, glass_h, &m.grid());
+    let body = format!(
+        "{cols} × {rows} grid · {}\n\nDrag the title to move.\nDrag an edge to resize (hold Shift for free size).",
+        a.host_label()
+    );
+    let frame = Frame {
+        size: t.size,
+        margin_px: m.margin as f32,
+        dpi_scale: m.scale,
+        title_h_px: m.title as f32,
+        title: &wd.title,
+        body: &body,
+    };
+    let blur_cache = a.blur.borrow();
+    let slice = (a.blur_kind.get() == BlurKind::Wallpaper)
+        .then(|| blur_cache.slice_for(sr))
+        .flatten();
+    let r = glass::draw(
+        &t.dc,
+        &frame,
+        &GlassStyle::frosted_dark(),
+        slice,
+        &f.title,
+        &f.body,
+    )
+    .and_then(|_| t.present());
+    if let Err(e) = r {
+        log::error!("render of container {} failed: {e}", wd.id);
+    }
+}
+
+fn hit_test(hwnd: HWND, lp: LPARAM) -> u32 {
+    let x = (lp.0 & 0xFFFF) as i16 as i32;
+    let y = ((lp.0 >> 16) & 0xFFFF) as i16 as i32;
+    let r = screen_rect(hwnd);
+    let m = Metrics::for_dpi(dpi_of(hwnd));
+    let (lx, ly) = (x - r.x, y - r.y);
+    let e = m.margin + m.grip;
+    let (left, right) = (lx < e, lx >= r.w - e);
+    let (top, bottom) = (ly < e, ly >= r.h - e);
+    match (left, right, top, bottom) {
+        (true, _, true, _) => HTTOPLEFT,
+        (_, true, true, _) => HTTOPRIGHT,
+        (true, _, _, true) => HTBOTTOMLEFT,
+        (_, true, _, true) => HTBOTTOMRIGHT,
+        (true, ..) => HTLEFT,
+        (_, true, ..) => HTRIGHT,
+        (_, _, true, _) => HTTOP,
+        (.., true) => HTBOTTOM,
+        _ if ly < m.margin + m.title => HTCAPTION,
+        _ => HTCLIENT,
+    }
+}
+
+/// Snap the rect being dragged (WM_SIZING) to the grid, keeping the opposite edge fixed.
+fn on_sizing(hwnd: HWND, edge: u32, r: &mut RECT) {
+    let m = Metrics::for_dpi(dpi_of(hwnd));
+    // SAFETY: simple key state query.
+    let free = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+    let (gw, gh) = snap_size(
+        r.right - r.left - 2 * m.margin,
+        r.bottom - r.top - 2 * m.margin,
+        &m.grid(),
+        !free,
+    );
+    let (w, h) = (gw + 2 * m.margin, gh + 2 * m.margin);
+    match edge {
+        WMSZ_LEFT | WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT => r.left = r.right - w,
+        _ => r.right = r.left + w,
+    }
+    match edge {
+        WMSZ_TOP | WMSZ_TOPLEFT | WMSZ_TOPRIGHT => r.top = r.bottom - h,
+        _ => r.bottom = r.top + h,
+    }
+}
+
+extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // SAFETY (whole function): Win32 message handling on the owning thread; pointer params are
+    // provided by the system for the documented messages below.
+    unsafe {
+        match msg {
+            WM_NCCREATE => {
+                let cs = &*(lp.0 as *const CREATESTRUCTW);
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
+            WM_NCDESTROY => {
+                let p = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) as *mut Win;
+                if !p.is_null() {
+                    drop(Box::from_raw(p));
+                }
+                if let Some(a) = app() {
+                    if let Ok(mut list) = a.containers.try_borrow_mut() {
+                        for c in list.iter_mut().filter(|c| c.hwnd == Some(hwnd)) {
+                            c.hwnd = None;
+                        }
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+            WM_NCHITTEST => LRESULT(hit_test(hwnd, lp) as isize),
+            WM_GETMINMAXINFO => {
+                let mm = &mut *(lp.0 as *mut MINMAXINFO);
+                let m = Metrics::for_dpi(dpi_of(hwnd));
+                let (w, h) = m.grid().min_size();
+                mm.ptMinTrackSize = POINT {
+                    x: w + 2 * m.margin,
+                    y: h + 2 * m.margin,
+                };
+                LRESULT(0)
+            }
+            WM_SIZING => {
+                on_sizing(hwnd, wp.0 as u32, &mut *(lp.0 as *mut RECT));
+                LRESULT(1)
+            }
+            WM_ENTERSIZEMOVE => {
+                if let Some(wd) = win_data(hwnd) {
+                    wd.in_size_move.set(true);
+                }
+                LRESULT(0)
+            }
+            WM_EXITSIZEMOVE => {
+                if let Some(wd) = win_data(hwnd) {
+                    wd.in_size_move.set(false);
+                }
+                if let Some(a) = app() {
+                    let r = clamp_one(&a, hwnd);
+                    remember_rect(&a, hwnd, r);
+                    log::info!(
+                        "container {} now at {r:?}",
+                        win_data(hwnd).map_or(0, |w| w.id)
+                    );
+                }
+                LRESULT(0)
+            }
+            WM_WINDOWPOSCHANGING => {
+                if let Some(a) = app() {
+                    let wp_ = &mut *(lp.0 as *mut WINDOWPOS);
+                    if a.host.get() == HostKind::Bottom && (wp_.flags & SWP_NOZORDER).0 == 0 {
+                        // Pin directly above the desktop, whatever z-order was requested.
+                        wp_.hwndInsertAfter = a.bottom_insert_after().unwrap_or(HWND_TOP);
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_WINDOWPOSCHANGED => {
+                let wp_ = &*(lp.0 as *const WINDOWPOS);
+                if (wp_.flags & (SWP_NOMOVE | SWP_NOSIZE)) != (SWP_NOMOVE | SWP_NOSIZE) {
+                    render(hwnd); // backdrop slice moved or size changed
+                }
+                LRESULT(0)
+            }
+            WM_DPICHANGED => {
+                let r = &*(lp.0 as *const RECT);
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+                LRESULT(0)
+            }
+            WM_ERASEBKGND => LRESULT(1),
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                BeginPaint(hwnd, &mut ps);
+                let _ = EndPaint(hwnd, &ps);
+                render(hwnd);
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wp, lp),
+        }
+    }
+}
