@@ -15,6 +15,7 @@ mod launch;
 mod logger;
 mod manage;
 mod menu;
+mod mover;
 mod moves;
 mod probe;
 mod render;

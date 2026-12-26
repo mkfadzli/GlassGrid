@@ -150,7 +150,10 @@ mod tests {
         assert!(is_app_shortcut(&url("steam://rungameid/570")));
         assert!(is_app_shortcut(&url("com.epicgames.launcher://apps/x")));
         assert!(!is_app_shortcut(&url("no scheme here")));
-        assert!(!is_app_shortcut(&url(r"C:\Games\x.exe")), "a drive letter is not a scheme");
+        assert!(
+            !is_app_shortcut(&url(r"C:\Games\x.exe")),
+            "a drive letter is not a scheme"
+        );
         let co = LinkInfo {
             ext: "appref-ms".into(),
             target: None,

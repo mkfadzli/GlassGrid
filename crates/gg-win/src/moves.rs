@@ -23,7 +23,6 @@ pub fn line(time: u64, action: &str, from: &str, to: &str) -> String {
     [time.to_string(), field(action), field(from), field(to)].join(",")
 }
 
-#[allow(dead_code)] // read back by "Put back" (next task)
 /// Parse a line written by `line`; `None` for anything else.
 pub fn parse(l: &str) -> Option<(u64, String, String, String)> {
     let mut out = Vec::new();
@@ -64,7 +63,6 @@ pub fn append(action: &str, from: &str, to: &str) {
     }
 }
 
-#[allow(dead_code)] // read back by "Put back" (next task)
 /// Every record, oldest first (unreadable lines skipped).
 pub fn read_all() -> Vec<(u64, String, String, String)> {
     std::fs::read_to_string(path())

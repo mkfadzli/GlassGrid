@@ -29,6 +29,8 @@ pub struct Prefs {
     pub host: HostMode,
     pub blur: BlurKind,
     pub renderer: RendererMode,
+    /// Move new app shortcuts from the desktop into the Apps box.
+    pub auto_move: bool,
 }
 
 impl Default for Prefs {
@@ -37,6 +39,7 @@ impl Default for Prefs {
             host: HostMode::Standard,
             blur: BlurKind::Wallpaper,
             renderer: RendererMode::Software,
+            auto_move: true,
         }
     }
 }
@@ -77,6 +80,12 @@ pub struct Config {
     pub next_id: u64,
     pub prefs: Prefs,
     pub containers: Vec<ContainerCfg>,
+    /// File names the user took back out of the Apps box: never moved in again automatically.
+    #[serde(default)]
+    pub move_exceptions: Vec<String>,
+    /// Public Desktop shortcuts already copied in (`name|modified-secs`), so each is copied once.
+    #[serde(default)]
+    pub public_copies: Vec<String>,
 }
 
 impl Default for Config {
@@ -86,6 +95,8 @@ impl Default for Config {
             next_id: 1,
             prefs: Prefs::default(),
             containers: Vec::new(),
+            move_exceptions: Vec::new(),
+            public_copies: Vec::new(),
         }
     }
 }
@@ -164,6 +175,8 @@ pub fn parse_config(
         next_id,
         prefs,
         containers,
+        move_exceptions: field(obj, "move_exceptions").unwrap_or_default(),
+        public_copies: field(obj, "public_copies").unwrap_or_default(),
     };
     Ok((fix_ids(cfg, &mut warn), warn))
 }
@@ -182,6 +195,7 @@ fn parse_prefs(v: Option<&Value>, warn: &mut Vec<String>) -> Prefs {
         host: pref(o, "host", d.host, warn),
         blur: pref(o, "blur", d.blur, warn),
         renderer: pref(o, "renderer", d.renderer, warn),
+        auto_move: pref(o, "auto_move", d.auto_move, warn),
     }
 }
 
@@ -343,7 +357,10 @@ mod tests {
                 host: HostMode::Attached,
                 blur: BlurKind::None,
                 renderer: RendererMode::Gpu,
+                auto_move: true,
             },
+            move_exceptions: Vec::new(),
+            public_copies: Vec::new(),
             containers: vec![ContainerCfg {
                 id: 1,
                 title: "Apps".into(),
@@ -425,6 +442,20 @@ mod tests {
             1,
             "{w:?}"
         );
+    }
+
+    #[test]
+    fn auto_move_defaults_on_and_lists_round_trip() {
+        let (c, w) = parse(r#"{"schema_version":1,"containers":[]}"#);
+        assert!(w.is_empty(), "{w:?}");
+        assert!(c.prefs.auto_move);
+        assert!(c.move_exceptions.is_empty() && c.public_copies.is_empty());
+        let mut c2 = c.clone();
+        c2.prefs.auto_move = false;
+        c2.move_exceptions = vec!["Steam.lnk".into()];
+        c2.public_copies = vec!["Zoom.lnk|123".into()];
+        let (back, _) = parse(&to_json(&c2));
+        assert_eq!(back, c2);
     }
 
     fn parse(j: &str) -> (Config, Vec<String>) {

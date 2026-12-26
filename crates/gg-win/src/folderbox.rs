@@ -301,14 +301,14 @@ pub fn migrate_old_shortcuts(a: &App) {
     a.save_now();
 }
 
-/// Watch `dir` on a worker thread and post `WM_APP_FOLDER_CHANGED` to `main` after each burst.
+/// Watch `dir` on a worker thread and post `msg` to `main` after each burst of changes.
 /// Change notifications only (no polling), except a slow retry while the folder is missing.
-pub fn start_watcher(main: HWND, dir: PathBuf) {
+pub fn start_watcher(main: HWND, dir: PathBuf, msg: u32) {
     let main = main.0 as isize;
     let spawned = std::thread::Builder::new()
         .name("folder-watch".into())
         .spawn(move || loop {
-            watch_until_gone(main, &dir);
+            watch_until_gone(main, &dir, msg);
             std::thread::sleep(std::time::Duration::from_millis(RETRY_MS));
         });
     if let Err(e) = spawned {
@@ -316,19 +316,12 @@ pub fn start_watcher(main: HWND, dir: PathBuf) {
     }
 }
 
-fn post(main: isize) {
+fn post(main: isize, msg: u32) {
     // SAFETY: posting to our main window by value; harmless if it is gone.
-    let _ = unsafe {
-        PostMessageW(
-            Some(HWND(main as *mut _)),
-            WM_APP_FOLDER_CHANGED,
-            WPARAM(0),
-            LPARAM(0),
-        )
-    };
+    let _ = unsafe { PostMessageW(Some(HWND(main as *mut _)), msg, WPARAM(0), LPARAM(0)) };
 }
 
-fn watch_until_gone(main: isize, dir: &Path) {
+fn watch_until_gone(main: isize, dir: &Path, msg: u32) {
     let w = wide(dir);
     // SAFETY: NUL-terminated path; the handle is closed below.
     let Ok(h) = (unsafe {
@@ -340,22 +333,22 @@ fn watch_until_gone(main: isize, dir: &Path) {
     }) else {
         return;
     };
-    post(main); // the folder may have changed while unwatched
-                // SAFETY: `h` is a valid change-notification handle until FindCloseChangeNotification.
+    post(main, msg); // the folder may have changed while unwatched
+                     // SAFETY: `h` is a valid change-notification handle until FindCloseChangeNotification.
     unsafe {
         while WaitForSingleObject(h, INFINITE) == WAIT_OBJECT_0 {
             // Coalesce a burst: wait until the folder has been quiet for QUIET_MS.
             loop {
                 if FindNextChangeNotification(h).is_err() {
                     let _ = FindCloseChangeNotification(h);
-                    post(main);
+                    post(main, msg);
                     return;
                 }
                 if WaitForSingleObject(h, QUIET_MS) != WAIT_OBJECT_0 {
                     break;
                 }
             }
-            post(main);
+            post(main, msg);
             if !dir.is_dir() {
                 break;
             }

@@ -17,6 +17,8 @@ const TRAY_ID: u32 = 1;
 pub const CMD_STARTUP: u32 = 10;
 pub const CMD_EXIT: u32 = 11;
 pub const CMD_NEW_CONTAINER: u32 = 12;
+pub const CMD_AUTO_MOVE: u32 = 13;
+pub const CMD_PUT_BACK: u32 = 14;
 
 fn data(hwnd: HWND) -> NOTIFYICONDATAW {
     let mut nid = NOTIFYICONDATAW {
@@ -48,7 +50,7 @@ pub fn remove(hwnd: HWND) {
 }
 
 /// Show the tray menu at the cursor; returns the chosen command id (0 = none).
-pub fn show_menu(hwnd: HWND, startup_on: bool, host_label: &str) -> Result<u32> {
+pub fn show_menu(hwnd: HWND, startup_on: bool, auto_move: bool, host_label: &str) -> Result<u32> {
     // SAFETY: menu is created, used and destroyed here; hwnd is our hidden owner window.
     unsafe {
         let m = CreatePopupMenu()?;
@@ -75,6 +77,24 @@ pub fn show_menu(hwnd: HWND, startup_on: bool, host_label: &str) -> Result<u32> 
             MF_STRING
         };
         AppendMenuW(m, flags, CMD_STARTUP as usize, w!("Start with Windows"))?;
+        AppendMenuW(m, MF_SEPARATOR, 0, None)?;
+        let flags = if auto_move {
+            MF_STRING | MF_CHECKED
+        } else {
+            MF_STRING
+        };
+        AppendMenuW(
+            m,
+            flags,
+            CMD_AUTO_MOVE as usize,
+            w!("Move new app shortcuts into Apps"),
+        )?;
+        AppendMenuW(
+            m,
+            MF_STRING,
+            CMD_PUT_BACK as usize,
+            w!("Put app shortcuts back on the desktop"),
+        )?;
         AppendMenuW(m, MF_SEPARATOR, 0, None)?;
         AppendMenuW(m, MF_STRING, CMD_EXIT as usize, w!("Exit"))?;
         let mut pt = POINT::default();

@@ -332,7 +332,22 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         tray::WM_APP_TRAY => {
             let ev = (lp.0 & 0xFFFF) as u32;
             if ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU {
-                match tray::show_menu(hwnd, startup::is_enabled(), a.host_label()) {
+                let auto_move = a.config.borrow().prefs.auto_move;
+                match tray::show_menu(hwnd, startup::is_enabled(), auto_move, a.host_label()) {
+                    Ok(tray::CMD_AUTO_MOVE) => {
+                        a.config.borrow_mut().prefs.auto_move = !auto_move;
+                        a.mark_dirty();
+                        log::info!("move new app shortcuts into Apps = {}", !auto_move);
+                        crate::mover::sweep(&a);
+                    }
+                    Ok(tray::CMD_PUT_BACK) => {
+                        let n = crate::mover::put_back(&a);
+                        tray::notify(
+                            hwnd,
+                            "GlassGrid",
+                            &format!("Put {n} app shortcuts back on the desktop. Moving new ones is off."),
+                        );
+                    }
                     Ok(tray::CMD_NEW_CONTAINER) => {
                         a.new_container();
                     }
@@ -351,6 +366,16 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                     Err(e) => log::error!("tray menu failed: {e}"),
                 }
             }
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == crate::mover::TIMER_SETTLE => {
+            // SAFETY: our own one-shot timer.
+            let _ = unsafe { KillTimer(Some(hwnd), wp.0) };
+            crate::mover::sweep(&a);
+            LRESULT(0)
+        }
+        crate::mover::WM_APP_DESKTOP_CHANGED => {
+            crate::mover::sweep(&a);
             LRESULT(0)
         }
         WM_TIMER if wp.0 == manage::TIMER_SAVE => {
@@ -580,7 +605,13 @@ pub fn run(cli: Cli, start: Instant) -> Result<()> {
     if persist == Persist::Normal {
         // The Apps box replaces the empty "Apps" group a fresh layout used to get.
         crate::folderbox::ensure_apps_box(&app);
-        crate::folderbox::start_watcher(app.main.get(), crate::folderbox::apps_dir());
+        crate::folderbox::start_watcher(
+            app.main.get(),
+            crate::folderbox::apps_dir(),
+            crate::folderbox::WM_APP_FOLDER_CHANGED,
+        );
+        crate::mover::start(app.main.get());
+        crate::mover::sweep(&app);
     }
     if save_now {
         app.dirty.set(true);
