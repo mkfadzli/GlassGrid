@@ -6,6 +6,7 @@ mod container;
 mod desktop;
 mod dialog;
 mod dnd;
+mod icons;
 mod items;
 mod logger;
 mod manage;

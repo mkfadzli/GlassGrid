@@ -124,14 +124,21 @@ pub fn draw(
                 let dest = rf(ix, iy, ix + icon, iy + icon);
                 let alpha = if v.dim { 0.45 } else { 1.0 };
                 match v.icon {
-                    Some(bmp) => dc.DrawBitmap(
-                        bmp,
-                        Some(&dest),
-                        alpha,
-                        D2D1_INTERPOLATION_MODE_LINEAR,
-                        None,
-                        None,
-                    ),
+                    Some(bmp) => {
+                        // Thumbnails can be non-square: fit inside the icon box, centred.
+                        let sz = bmp.GetPixelSize();
+                        let k = icon / sz.width.max(sz.height).max(1) as f32;
+                        let (bw, bh) = (sz.width as f32 * k, sz.height as f32 * k);
+                        let (bx, by) = (ix + (icon - bw) / 2.0, iy + (icon - bh) / 2.0);
+                        dc.DrawBitmap(
+                            bmp,
+                            Some(&rf(bx, by, bx + bw, by + bh)),
+                            alpha,
+                            D2D1_INTERPOLATION_MODE_LINEAR,
+                            None,
+                            None,
+                        );
+                    }
                     None => dc.FillRoundedRectangle(
                         &D2D1_ROUNDED_RECT {
                             rect: dest,

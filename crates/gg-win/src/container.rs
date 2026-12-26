@@ -505,8 +505,8 @@ fn render(hwnd: HWND) {
     let title = wd.title.borrow().clone();
     let grid = crate::items::grid_for((sr.w, sr.h), m.item_metrics());
     let scroll = scroll_of(&a, wd.id);
-    // Labels resolved before drawing (no borrows of the layout are held while presenting).
-    let items: Vec<(Rect, String)> = a
+    // Labels, icons and state resolved before drawing (no layout borrow is held while presenting).
+    let items: Vec<(Rect, String, u64, gg_core::ItemTarget)> = a
         .config
         .try_borrow()
         .ok()
@@ -518,21 +518,35 @@ fn render(hwnd: HWND) {
                     .map(|(i, it)| {
                         let label =
                             crate::items::label_for(&a, it.id, it.label.as_deref(), &it.target);
-                        (grid.cell_rect(i, scroll), label)
+                        (grid.cell_rect(i, scroll), label, it.id, it.target.clone())
                     })
                     .collect()
             })
         })
         .unwrap_or_default();
+    let icon_px = (crate::render::items::ICON_DIP * m.scale).round() as u32;
+    let (icons, missing): (Vec<_>, Vec<bool>) = {
+        let mut st = a.icon_state.borrow_mut();
+        items
+            .iter()
+            .map(|(_, _, id, target)| {
+                let bmp = st.bitmap(&t.dc, a.icons.get(), *id, target, icon_px);
+                (bmp, st.is_missing(*id))
+            })
+            .unzip()
+    };
     let views: Vec<crate::render::items::ItemView> = items
         .iter()
-        .map(|(cell, label)| crate::render::items::ItemView {
-            cell: *cell,
-            label,
-            icon: None,
-            dim: false,
-            hover: false,
-        })
+        .zip(icons.iter().zip(&missing))
+        .map(
+            |((cell, label, _, _), (icon, dim))| crate::render::items::ItemView {
+                cell: *cell,
+                label,
+                icon: icon.as_ref(),
+                dim: *dim,
+                hover: false,
+            },
+        )
         .collect();
     let marker = wd
         .marker

@@ -9,7 +9,6 @@ use gg_core::{Config, Loaded};
 pub struct Paths {
     pub config: PathBuf,
     pub backups: PathBuf,
-    #[allow(dead_code)] // used by the icon worker (Phase 2 Task 5)
     pub icon_cache: PathBuf,
 }
 

@@ -3,6 +3,7 @@ pub mod blur;
 pub mod config;
 pub mod fit;
 pub mod geom;
+pub mod icon_cache;
 pub mod items;
 pub mod layout;
 pub mod store;

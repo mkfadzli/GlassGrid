@@ -116,6 +116,9 @@ pub struct App {
     pub dirty: Cell<bool>,
     /// Shell display names by item id (filled on drop and by the icon worker).
     pub names: RefCell<std::collections::HashMap<u64, String>>,
+    /// Icon worker (started once the main window exists) and its results.
+    pub icons: OnceCell<crate::icons::Icons>,
+    pub icon_state: RefCell<crate::icons::IconState>,
     pub main: Cell<HWND>,
     pub start: Instant,
     pub first_frame_logged: Cell<bool>,
@@ -287,6 +290,8 @@ impl App {
             Ok(g) => {
                 log::warn!("GPU device lost; recreated");
                 *self.gpu.borrow_mut() = Rc::new(g);
+                // Bitmaps belong to the old device: drop them and ask again (disk cache hits).
+                self.icon_state.borrow_mut().forget_bitmaps();
                 for h in self.container_hwnds() {
                     container::reset_render(h);
                 }
@@ -357,6 +362,16 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             let _ = unsafe { KillTimer(Some(hwnd), wp.0) };
             let after = a.replace_bottom();
             log::debug!("resurface pass {}: after={:?}", wp.0, after.0);
+            LRESULT(0)
+        }
+        crate::icons::WM_APP_ICONS_READY => {
+            if let Some(icons) = a.icons.get() {
+                let results = icons.take_ready();
+                a.icon_state
+                    .borrow_mut()
+                    .absorb(results, &mut a.names.borrow_mut());
+                container::invalidate_all(&a);
+            }
             LRESULT(0)
         }
         WM_APP_DEVICE_LOST => {
@@ -483,6 +498,8 @@ pub fn run(cli: Cli, start: Instant) -> Result<()> {
         paths,
         dirty: Cell::new(false),
         names: RefCell::new(std::collections::HashMap::new()),
+        icons: OnceCell::new(),
+        icon_state: RefCell::new(crate::icons::IconState::default()),
         main: Cell::new(HWND::default()),
         start,
         first_frame_logged: Cell::new(false),
@@ -518,6 +535,10 @@ pub fn run(cli: Cli, start: Instant) -> Result<()> {
             None,
         )?;
         app.main.set(main);
+        let _ = app.icons.set(crate::icons::Icons::start(
+            main,
+            app.paths.icon_cache.clone(),
+        ));
         container::register_class(hinst)?;
     }
     tray::add(app.main.get());
