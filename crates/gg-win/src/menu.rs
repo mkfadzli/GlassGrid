@@ -131,7 +131,18 @@ pub fn theme_for_cmd(cmd: u32) -> Option<ThemeId> {
 /// The container menu with its Theme submenu. While it is open, highlighting a theme previews
 /// it on `target`. The preview is cleared before this returns, except when a theme was chosen:
 /// then the caller saves it and calls `container::set_preview(target, None)`.
-pub fn container_menu(owner: HWND, pt: POINT, current: ThemeId, target: HWND) -> Result<u32> {
+pub const CMD_PASTE: u32 = 103;
+pub const CMD_OPEN_FOLDER: u32 = 104;
+pub const CMD_REFRESH: u32 = 105;
+
+/// `folder`: for a folder box, `Some(can_paste)` adds Paste, Open folder and Refresh.
+pub fn container_menu(
+    owner: HWND,
+    pt: POINT,
+    current: ThemeId,
+    target: HWND,
+    folder: Option<bool>,
+) -> Result<u32> {
     let names: Vec<(u32, &str)> = ThemeId::ALL
         .iter()
         .enumerate()
@@ -152,6 +163,17 @@ pub fn container_menu(owner: HWND, pt: POINT, current: ThemeId, target: HWND) ->
             if let Err(e) = append_checked(sub, &themes, current_cmd) {
                 let _ = DestroyMenu(sub);
                 return Err(e);
+            }
+            if let Some(can_paste) = folder {
+                append(
+                    m,
+                    &[
+                        Some((CMD_PASTE, "Paste", can_paste)),
+                        Some((CMD_OPEN_FOLDER, "Open folder", true)),
+                        Some((CMD_REFRESH, "Refresh", true)),
+                        None,
+                    ],
+                )?;
             }
             append(m, &[Some((CMD_RENAME, "Rename…", true))])?;
             let label: Vec<u16> = "Theme".encode_utf16().chain([0]).collect();

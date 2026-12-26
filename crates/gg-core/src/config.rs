@@ -86,6 +86,9 @@ pub struct Config {
     /// Public Desktop shortcuts already copied in (`name|modified-secs`), so each is copied once.
     #[serde(default)]
     pub public_copies: Vec<String>,
+    /// The Apps box was created once; if the user deletes it, it is not created again.
+    #[serde(default)]
+    pub apps_box_made: bool,
 }
 
 impl Default for Config {
@@ -97,6 +100,7 @@ impl Default for Config {
             containers: Vec::new(),
             move_exceptions: Vec::new(),
             public_copies: Vec::new(),
+            apps_box_made: false,
         }
     }
 }
@@ -177,6 +181,7 @@ pub fn parse_config(
         containers,
         move_exceptions: field(obj, "move_exceptions").unwrap_or_default(),
         public_copies: field(obj, "public_copies").unwrap_or_default(),
+        apps_box_made: field(obj, "apps_box_made").unwrap_or_default(),
     };
     Ok((fix_ids(cfg, &mut warn), warn))
 }
@@ -361,6 +366,7 @@ mod tests {
             },
             move_exceptions: Vec::new(),
             public_copies: Vec::new(),
+            apps_box_made: false,
             containers: vec![ContainerCfg {
                 id: 1,
                 title: "Apps".into(),

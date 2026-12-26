@@ -146,6 +146,7 @@ pub fn sync(a: &App, id: u64) {
         return;
     };
     let dir = PathBuf::from(dir);
+    refresh_links(a, &dir);
     if !dir.is_dir() {
         return;
     }
@@ -162,6 +163,7 @@ pub fn sync(a: &App, id: u64) {
         });
         let changed = new != items;
         if changed {
+            crate::folderui::items_changed(id, &items, &new);
             c.next_id = next;
             if let Some(k) = c.container_mut(id) {
                 k.items = new;
@@ -174,6 +176,22 @@ pub fn sync(a: &App, id: u64) {
         if let Some(h) = container::find_hwnd(a, id) {
             container::render_now(h);
         }
+    }
+}
+
+/// Group links to files in `dir` dim as soon as the file goes (deleted, renamed in Explorer, the
+/// folder itself gone) and brighten when it is back, without waiting for an icon reload.
+fn refresh_links(a: &App, dir: &Path) {
+    let links = gg_core::links_into(&a.config.borrow(), &dir.to_string_lossy());
+    let changed = {
+        let mut st = a.icon_state.borrow_mut();
+        links
+            .iter()
+            .filter(|(id, p)| st.set_missing(*id, !Path::new(p).exists()))
+            .count()
+    };
+    if changed > 0 {
+        container::invalidate_all(a);
     }
 }
 
@@ -194,12 +212,19 @@ pub fn sync_all(a: &App) {
 
 /// Create the Apps box on first run of this version (none exists yet), then fill it.
 pub fn ensure_apps_box(a: &App) {
-    if a.config
-        .borrow()
-        .containers
-        .iter()
-        .any(|c| c.kind == ContainerKind::Folder)
-    {
+    let (exists, made) = {
+        let c = a.config.borrow();
+        (
+            c.containers.iter().any(|c| c.kind == ContainerKind::Folder),
+            c.apps_box_made,
+        )
+    };
+    if exists && !made {
+        a.config.borrow_mut().apps_box_made = true;
+        a.mark_dirty();
+    }
+    // Created once: if the user deleted it, it stays deleted.
+    if exists || made {
         return;
     }
     let dir = apps_dir();
@@ -225,6 +250,7 @@ pub fn ensure_apps_box(a: &App) {
     let id = {
         let mut c = a.config.borrow_mut();
         let id = c.alloc_id();
+        c.apps_box_made = true;
         c.containers.push(ContainerCfg {
             id,
             title: "Apps".into(),

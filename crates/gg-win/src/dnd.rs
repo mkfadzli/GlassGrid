@@ -1,5 +1,10 @@
-//! OLE drop target for a container. Answers LINK (else COPY), never MOVE: with an unoptimized
-//! move, Explorer deletes the source after the drop, and GlassGrid only stores references.
+//! OLE drop target for a container. A group box answers LINK (else COPY), never MOVE: with an
+//! unoptimized move, Explorer deletes the source after the drop, and a group only stores
+//! references. A folder box (the Apps box) is a real folder: files dropped there are moved or
+//! copied into it by Windows itself, with Explorer's rules (same drive moves, Ctrl copies, Shift
+//! moves); its own items dragged within it are reordered.
+use std::cell::RefCell;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gg_core::{choose_drop_effect, DropChoice};
@@ -7,7 +12,8 @@ use windows::core::{implement, Ref, Result};
 use windows::Win32::Foundation::{HWND, POINT, POINTL};
 use windows::Win32::System::Com::{CoCreateInstance, IDataObject, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Ole::{
-    IDropTarget, IDropTarget_Impl, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_NONE,
+    IDropTarget, IDropTarget_Impl, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE,
+    DROPEFFECT_NONE,
 };
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::Shell::{CLSID_DragDropHelper, IDropTargetHelper};
@@ -27,6 +33,8 @@ unsafe impl<T> Sync for StaOnly<T> {}
 pub struct DropTarget {
     hwnd: isize,
     accepts: AtomicBool,
+    /// What a drop on a folder box would do (decided on drag enter).
+    mode: StaOnly<RefCell<Mode>>,
     /// Draws Explorer's drag image over our window (optional nicety).
     helper: StaOnly<Option<IDropTargetHelper>>,
 }
@@ -39,6 +47,7 @@ impl DropTarget {
         DropTarget {
             hwnd: hwnd.0 as isize,
             accepts: AtomicBool::new(false),
+            mode: StaOnly(RefCell::new(Mode::Refs)),
             helper: StaOnly(helper),
         }
         .into()
@@ -56,6 +65,139 @@ fn effect_for(allowed: DROPEFFECT) -> DROPEFFECT {
         DropChoice::Link => DROPEFFECT_LINK,
         DropChoice::Copy => DROPEFFECT_COPY,
         DropChoice::None => DROPEFFECT_NONE,
+    }
+}
+
+#[derive(Clone)]
+enum Mode {
+    /// A group box: references only.
+    Refs,
+    /// The box's own items, dragged within it.
+    Reorder(Vec<usize>),
+    /// Files from elsewhere, dropped into the box's folder.
+    Files { dir: PathBuf, first: String },
+    /// Not accepted (folders, non-file items, files already in the folder).
+    Refuse,
+}
+
+const MK_SHIFT: u32 = 0x4;
+const MK_CONTROL: u32 = 0x8;
+
+/// Decide what dragging `data` over folder box `id` does.
+fn folder_mode(id: u64, data: &IDataObject) -> Mode {
+    if let Some((from, picked)) = crate::folderui::dragging_from() {
+        if from == id {
+            return Mode::Reorder(picked);
+        }
+    }
+    let Some(dir) = app().and_then(|a| a.config.borrow().container(id)?.folder.clone()) else {
+        return Mode::Refuse;
+    };
+    let dir = PathBuf::from(dir);
+    let paths: Vec<String> = items::targets_from_data_object(data)
+        .into_iter()
+        .filter_map(|(t, _)| match t {
+            gg_core::ItemTarget::Path(p) => Some(p),
+            gg_core::ItemTarget::Shell(_) => None,
+        })
+        .collect();
+    let all_files = !paths.is_empty() && paths.iter().all(|p| std::path::Path::new(p).is_file());
+    let all_here = paths
+        .iter()
+        .all(|p| std::path::Path::new(p).parent().is_some_and(|d| d == dir));
+    match (all_files && !all_here, paths.first()) {
+        (true, Some(first)) => Mode::Files {
+            first: first.clone(),
+            dir,
+        },
+        _ => Mode::Refuse,
+    }
+}
+
+fn folder_effect(mode: &Mode, keys: u32, allowed: DROPEFFECT) -> DROPEFFECT {
+    let can = |e: DROPEFFECT| (allowed & e) == e;
+    match mode {
+        Mode::Reorder(_) if can(DROPEFFECT_MOVE) => DROPEFFECT_MOVE,
+        Mode::Files { dir, first } => match gg_core::file_drop_effect(
+            crate::shellops::same_volume(first, dir),
+            keys & MK_CONTROL != 0,
+            keys & MK_SHIFT != 0,
+            can(DROPEFFECT_MOVE),
+            can(DROPEFFECT_COPY),
+        ) {
+            gg_core::FileDrop::Move => DROPEFFECT_MOVE,
+            gg_core::FileDrop::Copy => DROPEFFECT_COPY,
+            gg_core::FileDrop::None => DROPEFFECT_NONE,
+        },
+        _ => DROPEFFECT_NONE,
+    }
+}
+
+impl DropTarget {
+    /// The effect to show; group boxes keep the link-first rule.
+    fn effect(&self, keys: MODIFIERKEYS_FLAGS, pdweffect: *mut DROPEFFECT) -> DROPEFFECT {
+        let mode = self.mode.0.borrow().clone();
+        if matches!(mode, Mode::Refs) {
+            return answer(self.accepts.load(Ordering::Relaxed), pdweffect);
+        }
+        if pdweffect.is_null() {
+            return DROPEFFECT_NONE;
+        }
+        // SAFETY: OLE passes a valid in/out pointer for the duration of the call.
+        unsafe {
+            let e = folder_effect(&mode, keys.0, *pdweffect);
+            *pdweffect = e;
+            e
+        }
+    }
+
+    /// Complete a drop on a folder box. Returns the effect reported back to the source.
+    fn drop_on_folder(&self, data: &IDataObject, e: DROPEFFECT, at: usize) -> DROPEFFECT {
+        let (Some(a), Some(id)) = (app(), container::id_of(self.hwnd())) else {
+            return DROPEFFECT_NONE;
+        };
+        let mode = self.mode.0.borrow().clone();
+        match mode {
+            Mode::Reorder(picked) => {
+                let changed = {
+                    let mut cfg = a.config.borrow_mut();
+                    cfg.container_mut(id).is_some_and(|c| {
+                        let next = gg_core::move_many(&c.items, &picked, at);
+                        let changed = next.iter().map(|i| i.id).ne(c.items.iter().map(|i| i.id));
+                        crate::folderui::items_changed(id, &c.items, &next);
+                        c.items = next;
+                        changed
+                    })
+                };
+                if changed {
+                    a.mark_dirty();
+                }
+                e
+            }
+            Mode::Files { dir, .. } if e != DROPEFFECT_NONE => {
+                let mv = e == DROPEFFECT_MOVE;
+                let names = crate::folderui::file_names(&items::targets_from_data_object(data));
+                match crate::shellops::move_or_copy_into(self.hwnd(), data, &dir, mv) {
+                    Ok(()) => {
+                        log::info!(
+                            "{} file(s) {} into the Apps box",
+                            names.len(),
+                            if mv { "moved" } else { "copied" }
+                        );
+                        crate::folderui::forget_exceptions(&a, &names);
+                    }
+                    Err(e) => log::warn!("drop into the Apps box failed: {e}"),
+                }
+                crate::folderbox::sync(&a, id);
+                // The move is already done: the source must not delete anything itself.
+                if mv {
+                    DROPEFFECT_NONE
+                } else {
+                    e
+                }
+            }
+            _ => DROPEFFECT_NONE,
+        }
     }
 }
 
@@ -80,13 +222,27 @@ impl IDropTarget_Impl for DropTarget_Impl {
     fn DragEnter(
         &self,
         data: Ref<IDataObject>,
-        _keys: MODIFIERKEYS_FLAGS,
+        keys: MODIFIERKEYS_FLAGS,
         pt: &POINTL,
         pdweffect: *mut DROPEFFECT,
     ) -> Result<()> {
-        let ok = data.as_ref().is_some_and(items::accepts);
+        let mode = match (
+            container::is_folder(self.hwnd()),
+            container::id_of(self.hwnd()),
+            data.as_ref(),
+        ) {
+            (true, Some(id), Some(d)) => folder_mode(id, d),
+            (true, ..) => Mode::Refuse,
+            _ => Mode::Refs,
+        };
+        let ok = match &mode {
+            Mode::Refs => data.as_ref().is_some_and(items::accepts),
+            Mode::Refuse => false,
+            _ => true,
+        };
+        *self.mode.0.borrow_mut() = mode;
         self.accepts.store(ok, Ordering::Relaxed);
-        let e = answer(ok, pdweffect);
+        let e = self.effect(keys, pdweffect);
         container::set_drop_marker(self.hwnd(), ok.then_some((pt.x, pt.y)));
         if let (Some(h), Some(d)) = (&self.helper.0, data.as_ref()) {
             // SAFETY: helper and data valid for the call.
@@ -97,12 +253,12 @@ impl IDropTarget_Impl for DropTarget_Impl {
 
     fn DragOver(
         &self,
-        _keys: MODIFIERKEYS_FLAGS,
+        keys: MODIFIERKEYS_FLAGS,
         pt: &POINTL,
         pdweffect: *mut DROPEFFECT,
     ) -> Result<()> {
         let ok = self.accepts.load(Ordering::Relaxed);
-        let e = answer(ok, pdweffect);
+        let e = self.effect(keys, pdweffect);
         container::set_drop_marker(self.hwnd(), ok.then_some((pt.x, pt.y)));
         if let Some(h) = &self.helper.0 {
             // SAFETY: as above.
@@ -123,12 +279,11 @@ impl IDropTarget_Impl for DropTarget_Impl {
     fn Drop(
         &self,
         data: Ref<IDataObject>,
-        _keys: MODIFIERKEYS_FLAGS,
+        keys: MODIFIERKEYS_FLAGS,
         pt: &POINTL,
         pdweffect: *mut DROPEFFECT,
     ) -> Result<()> {
-        let ok = self.accepts.load(Ordering::Relaxed);
-        let e = answer(ok, pdweffect);
+        let e = self.effect(keys, pdweffect);
         let at = container::insert_index_at(self.hwnd(), (pt.x, pt.y));
         container::set_drop_marker(self.hwnd(), None);
         if let (Some(h), Some(d)) = (&self.helper.0, data.as_ref()) {
@@ -140,6 +295,15 @@ impl IDropTarget_Impl for DropTarget_Impl {
             return Ok(());
         };
         if e == DROPEFFECT_NONE {
+            return Ok(());
+        }
+        if container::is_folder(self.hwnd()) {
+            let reported = self.drop_on_folder(d, e, at);
+            if !pdweffect.is_null() {
+                // SAFETY: valid in/out pointer for the duration of the call.
+                unsafe { *pdweffect = reported };
+            }
+            container::render_now(self.hwnd());
             return Ok(());
         }
         // Nothing dropped is ever opened or executed: only references are recorded.

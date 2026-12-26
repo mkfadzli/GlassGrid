@@ -36,6 +36,10 @@ pub struct ItemsFrame<'a> {
     pub ink: [f32; 3],
     /// Names drawn under the icons (one per view), or `None` for icon-only cells.
     pub labels: Option<&'a [String]>,
+    /// The box has keyboard focus: selection drawn blue; otherwise grey, like the desktop.
+    pub active: bool,
+    /// Selection rectangle being dragged (window px).
+    pub band: Option<Rect>,
 }
 
 /// Labelled cells: space above the icon and between icon and name (DIP).
@@ -114,7 +118,11 @@ pub fn draw(
             let [ir, ig, ib] = f.ink;
             let hover = dc.CreateSolidColorBrush(&color(ir, ig, ib, 0.10), None)?;
             let placeholder = dc.CreateSolidColorBrush(&color(ir, ig, ib, 0.14), None)?;
-            let selected = dc.CreateSolidColorBrush(&color(0.40, 0.62, 1.0, 0.32), None)?;
+            let selected = if f.active {
+                dc.CreateSolidColorBrush(&color(0.40, 0.62, 1.0, 0.32), None)?
+            } else {
+                dc.CreateSolidColorBrush(&color(ir, ig, ib, 0.18), None)?
+            };
             for (i, v) in f.views.iter().enumerate() {
                 let c = v.cell;
                 if c.bottom() < f.clip.y || c.y > f.clip.bottom() {
@@ -179,6 +187,12 @@ pub fn draw(
                         &placeholder,
                     ),
                 }
+            }
+            if let Some(b) = f.band {
+                let fill = dc.CreateSolidColorBrush(&color(0.40, 0.62, 1.0, 0.20), None)?;
+                let edge = dc.CreateSolidColorBrush(&color(0.40, 0.62, 1.0, 0.85), None)?;
+                dc.FillRectangle(&rect_f(b), &fill);
+                dc.DrawRectangle(&rect_f(b), &edge, 1.0, None);
             }
             if let Some(m) = f.marker {
                 let accent = dc.CreateSolidColorBrush(&color(0.55, 0.78, 1.0, 0.95), None)?;

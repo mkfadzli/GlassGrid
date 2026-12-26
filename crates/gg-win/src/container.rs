@@ -206,6 +206,11 @@ pub fn id_of(hwnd: HWND) -> Option<u64> {
     win_data(hwnd).map(|w| w.id)
 }
 
+/// Whether `hwnd` is a folder box (the Apps box) rather than a group box.
+pub fn is_folder(hwnd: HWND) -> bool {
+    win_data(hwnd).is_some_and(|w| w.folder_icon.is_some())
+}
+
 pub fn item_grid_of(hwnd: HWND) -> gg_core::ItemGrid {
     let r = screen_rect(hwnd);
     let size = (r.w, r.h);
@@ -366,15 +371,22 @@ fn create(a: &App, cfg: &gg_core::ContainerCfg) -> Result<HWND> {
             .then(|| cfg.icon_dip.unwrap_or(APPS_ICON_DIP)),
     }));
     let attached = a.host.get() == HostKind::Attached;
+    // A folder box takes the keyboard focus (selection, Ctrl+C, Delete, F2), so it can be
+    // activated; group boxes never are. Both stay at desktop z-order (WM_WINDOWPOSCHANGING).
+    let no_activate = if cfg.kind == ContainerKind::Folder {
+        WINDOW_EX_STYLE(0)
+    } else {
+        WS_EX_NOACTIVATE
+    };
     let (style, ex, parent) = match (attached, a.desktop.get()) {
         (true, Some(d)) => (
             WS_CHILD | WS_CLIPSIBLINGS,
-            WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP,
+            no_activate | WS_EX_NOREDIRECTIONBITMAP,
             Some(d.icons_parent),
         ),
         _ => (
             WS_POPUP,
-            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP,
+            WS_EX_TOOLWINDOW | no_activate | WS_EX_NOREDIRECTIONBITMAP,
             None,
         ),
     };
@@ -666,7 +678,7 @@ fn render(hwnd: HWND) {
                 icon: icon.as_ref(),
                 dim: *dim,
                 hover: hovered == Some(i),
-                selected: false,
+                selected: labelled && crate::folderui::is_selected(wd.id, i),
             },
         )
         .collect();
@@ -687,6 +699,8 @@ fn render(hwnd: HWND) {
         scale: m.scale,
         icon: icon_px as f32,
         ink: [theme.text[0], theme.text[1], theme.text[2]],
+        active: labelled && crate::folderui::is_active(hwnd),
+        band: crate::folderui::band(hwnd),
     };
     let body = String::new();
     let frame = Frame {
@@ -811,7 +825,8 @@ fn on_context_menu(hwnd: HWND, lp: LPARAM) {
         .container(id)
         .map(|c| c.theme)
         .unwrap_or_default();
-    match crate::menu::container_menu(a.main.get(), pt, saved, hwnd) {
+    let folder = is_folder(hwnd).then(crate::shellops::clipboard_has_files);
+    match crate::menu::container_menu(a.main.get(), pt, saved, hwnd, folder) {
         Ok(cmd) if crate::menu::theme_for_cmd(cmd).is_some() => {
             if let Some(t) = crate::menu::theme_for_cmd(cmd) {
                 a.set_theme(id, t);
@@ -823,6 +838,20 @@ fn on_context_menu(hwnd: HWND, lp: LPARAM) {
             a.apply_theme_to_all(id);
             crate::menu::restore_foreground();
         }
+        Ok(crate::menu::CMD_PASTE) => crate::folderui::paste(hwnd),
+        Ok(crate::menu::CMD_OPEN_FOLDER) => {
+            let dir = a
+                .config
+                .borrow()
+                .container(id)
+                .and_then(|c| c.folder.clone());
+            if let Some(d) = dir {
+                if let Err(e) = crate::launch::open(&gg_core::ItemTarget::Path(d), false) {
+                    log::warn!("cannot open the Apps folder: {e}");
+                }
+            }
+        }
+        Ok(crate::menu::CMD_REFRESH) => crate::folderbox::sync(&a, id),
         Ok(crate::menu::CMD_RENAME) => a.rename_container(id),
         Ok(crate::menu::CMD_DELETE) => a.delete_container(id),
         Ok(crate::menu::CMD_NEW) => {
@@ -861,6 +890,11 @@ extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
     // SAFETY (whole function): Win32 message handling on the owning thread; pointer params are
     // provided by the system for the documented messages below.
     unsafe {
+        if is_folder(hwnd) {
+            if let Some(r) = crate::folderui::proc(hwnd, msg, wp, lp) {
+                return r;
+            }
+        }
         match msg {
             WM_NCCREATE => {
                 let cs = &*(lp.0 as *const CREATESTRUCTW);

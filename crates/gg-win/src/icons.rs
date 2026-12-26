@@ -125,6 +125,20 @@ impl IconState {
         }
     }
 
+    /// Mark an item missing or present; returns whether that changed.
+    pub fn set_missing(&mut self, item_id: u64, missing: bool) -> bool {
+        if missing {
+            return self.missing.insert(item_id);
+        }
+        let back = self.missing.remove(&item_id);
+        if back {
+            // Its icon was never loaded (or was a placeholder): ask again.
+            self.requested.retain(|(i, _)| *i != item_id);
+            self.bitmaps.retain(|(i, _), _| *i != item_id);
+        }
+        back
+    }
+
     pub fn is_missing(&self, item_id: u64) -> bool {
         self.missing.contains(&item_id)
     }

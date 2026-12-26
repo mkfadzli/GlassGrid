@@ -121,6 +121,11 @@ pub fn finish(pt: POINT, ctrl: bool) -> bool {
     let Some(to) = container::id_of(target) else {
         return true;
     };
+    if from != to && container::is_folder(target) {
+        // The Apps box shows a folder: a group's reference dropped on it changes nothing.
+        log::info!("group item dropped on a folder box: ignored");
+        return true;
+    }
     let at = container::insert_index_at(target, (pt.x, pt.y));
     if from == to {
         items::reorder(&a, from, g.index, at);

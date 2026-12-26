@@ -95,10 +95,36 @@ pub fn move_within<T: Clone>(items: &[T], from: usize, to: usize) -> Vec<T> {
     v
 }
 
+/// Move the items at `picked` (any order; out-of-range ignored) to insertion point `to`
+/// (an index into the original list), keeping their list order.
+pub fn move_many<T: Clone>(items: &[T], picked: &[usize], to: usize) -> Vec<T> {
+    let is_picked = |i: usize| picked.contains(&i);
+    let moved: Vec<T> = (0..items.len())
+        .filter(|&i| is_picked(i))
+        .map(|i| items[i].clone())
+        .collect();
+    let mut rest: Vec<T> = (0..items.len())
+        .filter(|&i| !is_picked(i))
+        .map(|i| items[i].clone())
+        .collect();
+    let at = (0..to.min(items.len())).filter(|&i| !is_picked(i)).count();
+    rest.splice(at..at, moved);
+    rest
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::Rect;
+
+    #[test]
+    fn move_many_keeps_selected_order_at_insert_point() {
+        let v = ['a', 'b', 'c', 'd', 'e'];
+        assert_eq!(move_many(&v, &[1, 3], 0), vec!['b', 'd', 'a', 'c', 'e']);
+        assert_eq!(move_many(&v, &[1, 3], 5), vec!['a', 'c', 'e', 'b', 'd']);
+        assert_eq!(move_many(&v, &[3, 1], 2), vec!['a', 'b', 'd', 'c', 'e']);
+        assert_eq!(move_many(&v, &[9], 0), v.to_vec(), "out of range ignored");
+    }
 
     #[test]
     fn clamp_offset_drops_stale_scroll_after_growing() {

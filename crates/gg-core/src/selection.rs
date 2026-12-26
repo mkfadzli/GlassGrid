@@ -103,6 +103,17 @@ impl Selection {
         self.set.contains(&i)
     }
 
+    /// The same items after the list changed from `old` to `new` (item ids by position): the
+    /// selection, anchor and focus follow their items; items that are gone drop out.
+    pub fn remap(&self, old: &[u64], new: &[u64]) -> Selection {
+        let at = |i: usize| old.get(i).and_then(|id| new.iter().position(|n| n == id));
+        Selection {
+            set: self.set.iter().filter_map(|&i| at(i)).collect(),
+            anchor: self.anchor.and_then(at),
+            focus: self.focus.and_then(at),
+        }
+    }
+
     pub fn focus(&self) -> Option<usize> {
         self.focus
     }
@@ -111,6 +122,21 @@ impl Selection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remap_follows_items_when_the_list_changes() {
+        let mut s = Selection::default();
+        s.click(1);
+        s.ctrl_click(3); // b, d selected; focus d
+        let old = [10, 11, 12, 13];
+        let new = [12, 11, 14, 13]; // a gone, c moved first, e added
+        let r = s.remap(&old, &new);
+        assert_eq!(r.items(), vec![1, 3]);
+        assert_eq!(r.focus(), Some(3));
+        let gone = s.remap(&old, &[10, 12]);
+        assert_eq!(gone.items(), Vec::<usize>::new());
+        assert_eq!(gone.focus(), None);
+    }
 
     fn sel(s: &Selection) -> Vec<usize> {
         s.items()

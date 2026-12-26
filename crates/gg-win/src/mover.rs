@@ -252,7 +252,14 @@ pub fn sweep(a: &App) {
         return;
     }
     let apps = crate::folderbox::apps_dir();
-    if !apps.is_dir() {
+    // No Apps box (the user deleted it): nothing would show the moved shortcuts.
+    let shown = a
+        .config
+        .borrow()
+        .containers
+        .iter()
+        .any(|c| c.kind == gg_core::ContainerKind::Folder);
+    if !apps.is_dir() || !shown {
         return;
     }
     let (exceptions, copies) = {
