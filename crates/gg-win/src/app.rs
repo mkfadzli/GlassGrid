@@ -378,6 +378,24 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             crate::mover::sweep(&a);
             LRESULT(0)
         }
+        crate::icons::WM_APP_SHELL_CHANGED => {
+            // SAFETY: one-shot timer on our own window, killed when it fires.
+            unsafe {
+                SetTimer(
+                    Some(hwnd),
+                    crate::icons::TIMER_LIVE_ICONS,
+                    crate::icons::LIVE_ICONS_DELAY_MS,
+                    None,
+                )
+            };
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == crate::icons::TIMER_LIVE_ICONS => {
+            // SAFETY: our own one-shot timer.
+            let _ = unsafe { KillTimer(Some(hwnd), wp.0) };
+            reload_live_icons(&a);
+            LRESULT(0)
+        }
         WM_TIMER if wp.0 == manage::TIMER_SAVE => {
             a.save_now();
             LRESULT(0)
@@ -617,6 +635,7 @@ pub fn run(cli: Cli, start: Instant) -> Result<()> {
         }
         crate::mover::start(app.main.get());
         crate::mover::sweep(&app);
+        crate::icons::watch_shell_changes(app.main.get());
     }
     if save_now {
         app.dirty.set(true);
@@ -673,4 +692,26 @@ pub fn run(cli: Cli, start: Instant) -> Result<()> {
     }
     log::info!("exit");
     Ok(())
+}
+
+/// The Recycle Bin (or another live icon) changed: render those icons again, skipping the cache.
+fn reload_live_icons(a: &App) {
+    let Some(icons) = a.icons.get() else { return };
+    let keys = a.icon_state.borrow().live_requests();
+    let targets: Vec<(u64, u32, gg_core::ItemTarget)> = {
+        let c = a.config.borrow();
+        keys.iter()
+            .filter_map(|&(id, px)| {
+                let item = c
+                    .containers
+                    .iter()
+                    .flat_map(|k| k.items.iter())
+                    .find(|i| i.id == id)?;
+                Some((id, px, item.target.clone()))
+            })
+            .collect()
+    };
+    for (id, px, t) in targets {
+        icons.request(id, t, px);
+    }
 }

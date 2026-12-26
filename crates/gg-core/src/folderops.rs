@@ -96,6 +96,12 @@ pub fn shortcut_name(display: &str, taken: &[String]) -> String {
         .unwrap_or_default()
 }
 
+/// A shortcut target whose icon changes on its own (the Recycle Bin empty or full, …): a
+/// special shell folder, named by its class id.
+pub fn has_live_icon(target: &str) -> bool {
+    target.starts_with("::{")
+}
+
 /// The folders shown by folder boxes, in layout order, each once (case-insensitive).
 pub fn box_folders(cfg: &Config) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -253,6 +259,17 @@ mod tests {
         assert_eq!(shortcut_name("Control Panel", &taken), "Control Panel.lnk");
         assert_eq!(shortcut_name("a:b/c?.", &[]), "a_b_c_.lnk");
         assert_eq!(shortcut_name("  ", &[]), "Shortcut.lnk");
+    }
+
+    #[test]
+    fn special_folders_have_live_icons_files_do_not() {
+        assert!(has_live_icon("::{645FF040-5081-101B-9F08-00AA002F954E}"));
+        assert!(has_live_icon("::{20d04fe0-3aea-1069-a2d8-08002b30309d}"));
+        assert!(!has_live_icon(r"C:\Program Files\App\app.exe"));
+        assert!(!has_live_icon(
+            "shell:AppsFolder\\Microsoft.Paint_8wekyb3d8bbwe!App"
+        ));
+        assert!(!has_live_icon(""));
     }
 
     #[test]

@@ -119,7 +119,7 @@ pub fn start(main: windows::Win32::Foundation::HWND) {
 
 /// The program a shortcut opens: `.lnk` target path (or `shell:AppsFolder\…` for Store apps),
 /// `.url` URL. Used both to classify and to tell same-name shortcuts apart.
-fn link_info(path: &Path) -> Option<LinkInfo> {
+pub(crate) fn link_info(path: &Path) -> Option<LinkInfo> {
     let ext = path.extension()?.to_string_lossy().to_lowercase();
     match ext.as_str() {
         "lnk" => {

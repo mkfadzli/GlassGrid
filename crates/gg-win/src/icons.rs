@@ -50,6 +50,9 @@ pub struct IconResult {
     pub missing: bool,
     /// The shell's display name, when it could be read.
     pub name: Option<String>,
+    /// Its icon changes on its own (a shortcut to the Recycle Bin): never served from the disk
+    /// cache, and asked for again when the shell reports a change.
+    pub live: bool,
 }
 
 pub struct Icons {
@@ -105,6 +108,7 @@ pub struct IconState {
     pixels: HashMap<(u64, u32), (u32, u32, Vec<u8>)>,
     requested: HashSet<(u64, u32)>,
     missing: HashSet<u64>,
+    live: HashSet<u64>,
 }
 
 impl IconState {
@@ -118,11 +122,26 @@ impl IconState {
             } else {
                 self.missing.remove(&r.item_id);
             }
+            if r.live {
+                self.live.insert(r.item_id);
+            } else {
+                self.live.remove(&r.item_id);
+            }
             if !r.bgra.is_empty() {
                 self.bitmaps.remove(&(r.item_id, r.px));
                 self.pixels.insert((r.item_id, r.px), (r.w, r.h, r.bgra));
             }
         }
+    }
+
+    /// Every (item, size) already asked for whose icon is live: to ask again after the shell
+    /// reports a change.
+    pub fn live_requests(&self) -> Vec<(u64, u32)> {
+        self.requested
+            .iter()
+            .filter(|(id, _)| self.live.contains(id))
+            .copied()
+            .collect()
     }
 
     /// Mark an item missing or present; returns whether that changed.
@@ -313,6 +332,7 @@ fn produce(req: &Request, cache: &std::path::Path) -> (IconResult, bool) {
         bgra: Vec::new(),
         missing: false,
         name: None,
+        live: false,
     };
     let Some((mtime, size)) = stat(&req.target) else {
         res.missing = true;
@@ -326,11 +346,17 @@ fn produce(req: &Request, cache: &std::path::Path) -> (IconResult, bool) {
     );
     let item = shell_item(req.target.value());
     res.name = item.as_ref().and_then(display_name);
+    res.live = has_live_icon(&req.target);
     let file = cache.join(format!(
         "{:016x}.ggi",
         cache_key(req.target.value(), mtime, size, px)
     ));
-    if let Some((w, h, bgra)) = std::fs::read(&file).ok().as_deref().and_then(decode) {
+    let cached = (!res.live)
+        .then(|| std::fs::read(&file).ok())
+        .flatten()
+        .as_deref()
+        .and_then(decode);
+    if let Some((w, h, bgra)) = cached {
         (res.w, res.h, res.bgra) = (w, h, bgra);
         return (res, true);
     }
@@ -341,13 +367,86 @@ fn produce(req: &Request, cache: &std::path::Path) -> (IconResult, bool) {
     };
     match render_icon(&item, px) {
         Some((w, h, bgra)) => {
-            // Cache write failures only cost a re-render next time.
-            let _ = std::fs::write(&file, encode(w, h, &bgra));
+            // Cache write failures only cost a re-render next time. Live icons are never cached.
+            if !res.live {
+                let _ = std::fs::write(&file, encode(w, h, &bgra));
+            }
             (res.w, res.h, res.bgra) = (w, h, bgra);
         }
         None => log::warn!("no icon for item {}", req.item_id),
     }
     (res, false)
+}
+
+/// The item's icon changes on its own: a special shell folder, or a shortcut to one.
+fn has_live_icon(t: &ItemTarget) -> bool {
+    match t {
+        ItemTarget::Shell(s) => gg_core::has_live_icon(s),
+        ItemTarget::Path(p) if p.to_lowercase().ends_with(".lnk") => {
+            crate::mover::link_info(std::path::Path::new(p))
+                .and_then(|i| i.target)
+                .is_some_and(|t| gg_core::has_live_icon(&t))
+        }
+        ItemTarget::Path(_) => false,
+    }
+}
+
+/// Posted to the main window when the shell reports a change to the Recycle Bin (or an icon).
+pub const WM_APP_SHELL_CHANGED: u32 = WM_APP + 8;
+/// One-shot timer: a burst of shell notifications becomes one reload of the live icons.
+pub const TIMER_LIVE_ICONS: usize = 5;
+pub const LIVE_ICONS_DELAY_MS: u32 = 500;
+const RECYCLE_BIN: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
+
+/// Ask the shell to tell `main` when the Recycle Bin's contents or any shell icon change.
+pub fn watch_shell_changes(main: HWND) {
+    use windows::Win32::UI::Shell::{
+        SHCNRF_ShellLevel, SHChangeNotifyEntry, SHChangeNotifyRegister, SHCloneSpecialIDList,
+        SHParseDisplayName, SHCNE_CREATE, SHCNE_DELETE, SHCNE_RENAMEITEM, SHCNE_UPDATEDIR,
+        SHCNE_UPDATEIMAGE, SHCNE_UPDATEITEM,
+    };
+    let w: Vec<u16> = RECYCLE_BIN.encode_utf16().chain([0]).collect();
+    let mut bin = std::ptr::null_mut();
+    // SAFETY: NUL-terminated name. The PIDLs live for the whole process (the registrations
+    // last as long), so they are deliberately never freed.
+    let parsed = unsafe { SHParseDisplayName(PCWSTR(w.as_ptr()), None, &mut bin, 0, None) };
+    // SAFETY: CSIDL_DESKTOP (0): the root of the shell namespace.
+    let root = unsafe { SHCloneSpecialIDList(None, 0, false) };
+    let register = |pidl, recursive: bool, events: i32| {
+        let entry = SHChangeNotifyEntry {
+            pidl,
+            fRecursive: recursive.into(),
+        };
+        // SAFETY: one valid entry; the shell copies what it needs.
+        unsafe {
+            SHChangeNotifyRegister(
+                main,
+                SHCNRF_ShellLevel,
+                events,
+                WM_APP_SHELL_CHANGED,
+                1,
+                &entry,
+            )
+        }
+    };
+    let bin_events = SHCNE_UPDATEDIR.0
+        | SHCNE_UPDATEITEM.0
+        | SHCNE_CREATE.0
+        | SHCNE_DELETE.0
+        | SHCNE_RENAMEITEM.0;
+    let a = if parsed.is_ok() {
+        register(bin, false, bin_events as i32)
+    } else {
+        0
+    };
+    let b = if root.is_null() {
+        0
+    } else {
+        register(root, true, SHCNE_UPDATEIMAGE.0 as i32)
+    };
+    if a == 0 || b == 0 {
+        log::warn!("shell change notifications partly unavailable (bin={a}, icons={b})");
+    }
 }
 
 fn shell_item(parsing_name: &str) -> Option<IShellItem> {
@@ -430,7 +529,36 @@ fn fix_alpha(px: &mut [u8]) {
 
 #[cfg(test)]
 mod tests {
-    use super::{fix_alpha, nearest_px, target_missing};
+    use super::{fix_alpha, nearest_px, target_missing, IconResult, IconState};
+
+    fn result(item_id: u64, px: u32, live: bool) -> IconResult {
+        IconResult {
+            item_id,
+            px,
+            w: 1,
+            h: 1,
+            bgra: vec![0; 4],
+            missing: false,
+            name: None,
+            live,
+        }
+    }
+
+    #[test]
+    fn only_live_icons_are_asked_for_again() {
+        let mut st = IconState::default();
+        st.requested.extend([(1, 48), (2, 48), (1, 64)]);
+        st.absorb(
+            vec![result(1, 48, true), result(2, 48, false)],
+            &mut Default::default(),
+        );
+        let mut again = st.live_requests();
+        again.sort();
+        assert_eq!(again, vec![(1, 48), (1, 64)]);
+        // A shortcut that stops being live (retargeted) is dropped.
+        st.absorb(vec![result(1, 48, false)], &mut Default::default());
+        assert!(st.live_requests().is_empty());
+    }
 
     #[test]
     fn nearest_px_picks_closest() {
