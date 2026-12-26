@@ -18,16 +18,16 @@ pub struct GlassStyle {
     pub shadow_alpha: f32,
 }
 
-impl GlassStyle {
-    /// Default "Obsidian Glass"-like dark frosted look.
-    pub const fn frosted_dark() -> Self {
+impl From<gg_core::Theme> for GlassStyle {
+    /// The theme's colours; whether the wallpaper blur is drawn is the caller's choice.
+    fn from(t: gg_core::Theme) -> Self {
         Self {
-            tint: [0.08, 0.08, 0.10, 0.42],
-            border: [1.0, 1.0, 1.0, 0.16],
-            highlight: [1.0, 1.0, 1.0, 0.10],
-            text: [1.0, 1.0, 1.0, 0.92],
-            radius_dip: 12.0,
-            shadow_alpha: 0.05,
+            tint: t.tint,
+            border: t.border,
+            highlight: t.highlight,
+            text: t.text,
+            radius_dip: t.radius_dip,
+            shadow_alpha: t.shadow_alpha,
         }
     }
 }
@@ -217,5 +217,22 @@ pub fn draw(
         })();
         let ended = dc.EndDraw(None, None);
         drawn.and(ended)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gg_core::ThemeId;
+
+    #[test]
+    fn style_from_obsidian_matches_old_default() {
+        let s = GlassStyle::from(ThemeId::ObsidianGlass.theme());
+        assert_eq!(s.tint, [0.08, 0.08, 0.10, 0.42]);
+        assert_eq!(s.border, [1.0, 1.0, 1.0, 0.16]);
+        assert_eq!(s.highlight, [1.0, 1.0, 1.0, 0.10]);
+        assert_eq!(s.text, [1.0, 1.0, 1.0, 0.92]);
+        assert_eq!(s.radius_dip, 12.0);
+        assert_eq!(s.shadow_alpha, 0.05);
     }
 }

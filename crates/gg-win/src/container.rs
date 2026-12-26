@@ -3,8 +3,8 @@
 use std::cell::{Cell, RefCell};
 
 use gg_core::{
-    cell_px, clamp_to_work_areas, icon_for_height_px, snap_auto_size_px, BlurKind, Rect, AUTO_ROWS,
-    ICON_MIN_DIP,
+    cell_px, clamp_to_work_areas, icon_for_height_px, snap_auto_size_px, BlurKind, Rect, ThemeId,
+    AUTO_ROWS, ICON_MIN_DIP,
 };
 use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -69,8 +69,11 @@ struct Win {
     target: RefCell<Option<WindowTarget>>,
     fonts: RefCell<Option<Fonts>>,
     in_size_move: Cell<bool>,
-    /// Size the clip region was built for (attached mode only).
+    /// Size and corner radius (DIP) the clip region was built for (attached mode only).
     region_size: Cell<(i32, i32)>,
+    region_radius: Cell<f32>,
+    /// Theme shown while the Theme menu highlights it; `None` = the saved theme.
+    preview: Cell<Option<ThemeId>>,
     /// Insert index shown while something is dragged over the container.
     marker: Cell<Option<usize>>,
 }
@@ -196,6 +199,32 @@ pub fn render_now(hwnd: HWND) {
     render(hwnd);
 }
 
+/// The theme a box is drawn with: the menu preview if one is showing, else its saved theme.
+pub fn theme_of(hwnd: HWND) -> ThemeId {
+    let Some(wd) = win_data(hwnd) else {
+        return ThemeId::default();
+    };
+    wd.preview.get().unwrap_or_else(|| {
+        app()
+            .and_then(|a| a.config.borrow().container(wd.id).map(|c| c.theme))
+            .unwrap_or_default()
+    })
+}
+
+/// Show `theme` on this box without saving it (`None` = back to the saved theme).
+/// Redraws only when the preview actually changes.
+pub fn set_preview(hwnd: HWND, theme: Option<ThemeId>) {
+    // SAFETY: plain window query; the menu may outlive a box deleted meanwhile.
+    if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+        return;
+    }
+    if let Some(wd) = win_data(hwnd) {
+        if wd.preview.replace(theme) != theme {
+            render(hwnd);
+        }
+    }
+}
+
 /// Thin vertical bar at insert position `i` (window px).
 fn marker_rect(g: &gg_core::ItemGrid, i: usize, n: usize, scroll: i32, scale: f32) -> Rect {
     let w = (2.0 * scale).round().max(2.0) as i32;
@@ -279,6 +308,8 @@ fn create(a: &App, cfg: &gg_core::ContainerCfg) -> Result<HWND> {
         fonts: RefCell::new(None),
         in_size_move: Cell::new(false),
         region_size: Cell::new((0, 0)),
+        region_radius: Cell::new(0.0),
+        preview: Cell::new(None),
         marker: Cell::new(None),
     }));
     let attached = a.host.get() == HostKind::Attached;
@@ -473,12 +504,14 @@ fn render(hwnd: HWND) {
     let dpi = dpi_of(hwnd);
     let m = Metrics::for_dpi(dpi);
     let sr = screen_rect(hwnd);
+    let theme = theme_of(hwnd).theme();
     // Before any RefCell borrow: SetWindowRgn synchronously sends WM_WINDOWPOS* to this window.
     if a.host.get() == HostKind::Attached
-        && wd.region_size.get() != (sr.w, sr.h)
-        && clip_to_glass(hwnd, sr, m)
+        && (wd.region_size.get() != (sr.w, sr.h) || wd.region_radius.get() != theme.radius_dip)
+        && clip_to_glass(hwnd, sr, m, theme.radius_dip)
     {
         wd.region_size.set((sr.w, sr.h));
+        wd.region_radius.set(theme.radius_dip);
     }
     let gpu = a.gpu();
     let mut fonts = wd.fonts.borrow_mut();
@@ -587,6 +620,7 @@ fn render(hwnd: HWND) {
         empty_hint: Some("Drag shortcuts, files or folders here"),
         scale: m.scale,
         icon: icon_px as f32,
+        ink: [theme.text[0], theme.text[1], theme.text[2]],
     };
     let body = String::new();
     let frame = Frame {
@@ -598,13 +632,13 @@ fn render(hwnd: HWND) {
         body: &body,
     };
     let blur_cache = a.blur.borrow();
-    let slice = (a.blur_kind.get() == BlurKind::Wallpaper)
+    let slice = (theme.blur && a.blur_kind.get() == BlurKind::Wallpaper)
         .then(|| blur_cache.slice_for(sr))
         .flatten();
     let r = glass::draw(
         &t.dc,
         &frame,
-        &GlassStyle::frosted_dark(),
+        &GlassStyle::from(theme),
         slice,
         &f.title,
         &f.body,
@@ -638,8 +672,8 @@ fn report_if_device_lost(a: &App, e: &windows::core::Error) {
 
 /// Child windows are not alpha-composited over their parent, so the transparent shadow margin
 /// would show as black. Clip attached containers to the rounded glass shape instead.
-fn clip_to_glass(hwnd: HWND, sr: Rect, m: Metrics) -> bool {
-    let d = (GlassStyle::frosted_dark().radius_dip * 2.0 * m.scale).round() as i32;
+fn clip_to_glass(hwnd: HWND, sr: Rect, m: Metrics, radius_dip: f32) -> bool {
+    let d = (radius_dip * 2.0 * m.scale).round() as i32;
     // SAFETY: on success the system owns the region; on failure we delete it.
     unsafe {
         let rgn = CreateRoundRectRgn(

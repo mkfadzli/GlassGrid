@@ -2,7 +2,7 @@
 //!
 //! Rule for this module: never hold a borrow of `App.config` or `App.containers` while calling a
 //! Win32 function that can send messages back to our windows (create/destroy/move/show, dialogs).
-use gg_core::{ContainerCfg, Rect};
+use gg_core::{ContainerCfg, Rect, ThemeId};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -114,6 +114,40 @@ impl App {
             container::set_title(h, &title);
         }
         self.mark_dirty();
+    }
+
+    /// Save `theme` for one box and redraw it.
+    pub fn set_theme(&self, id: u64, theme: ThemeId) {
+        let changed = match self.config.borrow_mut().container_mut(id) {
+            Some(c) if c.theme != theme => {
+                c.theme = theme;
+                true
+            }
+            _ => false,
+        };
+        if changed {
+            if let Some(h) = container::find_hwnd(self, id) {
+                container::render_now(h);
+            }
+            self.mark_dirty();
+        }
+    }
+
+    /// Give every box the theme of box `id` (its saved theme).
+    pub fn apply_theme_to_all(&self, id: u64) {
+        let Some(theme) = self.config.borrow().container(id).map(|c| c.theme) else {
+            return;
+        };
+        let ids: Vec<u64> = self
+            .config
+            .borrow()
+            .containers
+            .iter()
+            .map(|c| c.id)
+            .collect();
+        for other in ids {
+            self.set_theme(other, theme);
+        }
     }
 
     /// Remove a container. Its items are references, so nothing on disk changes; still confirmed.

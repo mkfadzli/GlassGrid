@@ -28,6 +28,9 @@ pub struct ItemsFrame<'a> {
     pub scale: f32,
     /// Icon edge (px), centred in each cell.
     pub icon: f32,
+    /// The theme's text colour (RGB): hint text, hover and placeholder washes use it, so they
+    /// stay visible on light themes.
+    pub ink: [f32; 3],
 }
 
 fn color(r: f32, g: f32, b: f32, a: f32) -> D2D1_COLOR_F {
@@ -53,22 +56,25 @@ fn draw_text(
     fmt: &IDWriteTextFormat,
     r: D2D_RECT_F,
     alpha: f32,
+    ink: [f32; 3],
 ) -> Result<()> {
     let wide: Vec<u16> = s.encode_utf16().collect();
     // SAFETY: inside BeginDraw; buffers live for the calls.
     unsafe {
-        // A faint shadow keeps labels readable over bright wallpapers.
-        let shadow = dc.CreateSolidColorBrush(&color(0.0, 0.0, 0.0, 0.55 * alpha), None)?;
-        let fg = dc.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.94 * alpha), None)?;
-        let o = 1.0;
-        dc.DrawText(
-            &wide,
-            fmt,
-            &rf(r.left + o, r.top + o, r.right + o, r.bottom + o),
-            &shadow,
-            D2D1_DRAW_TEXT_OPTIONS_CLIP,
-            DWRITE_MEASURING_MODE_NATURAL,
-        );
+        // A faint shadow keeps light text readable over bright wallpapers (dark text needs none).
+        if gg_core::luminance([ink[0], ink[1], ink[2], 1.0]) > 0.5 {
+            let shadow = dc.CreateSolidColorBrush(&color(0.0, 0.0, 0.0, 0.55 * alpha), None)?;
+            let o = 1.0;
+            dc.DrawText(
+                &wide,
+                fmt,
+                &rf(r.left + o, r.top + o, r.right + o, r.bottom + o),
+                &shadow,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+        }
+        let fg = dc.CreateSolidColorBrush(&color(ink[0], ink[1], ink[2], 0.94 * alpha), None)?;
         dc.DrawText(
             &wide,
             fmt,
@@ -89,10 +95,11 @@ pub fn draw(dc: &ID2D1DeviceContext, f: &ItemsFrame, hint_fmt: &IDWriteTextForma
         dc.PushAxisAlignedClip(&rect_f(f.clip), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         let drawn = (|| -> Result<()> {
             if let (Some(h), true) = (f.empty_hint, f.views.is_empty()) {
-                draw_text(dc, h, hint_fmt, rect_f(f.clip), 0.7)?;
+                draw_text(dc, h, hint_fmt, rect_f(f.clip), 0.7, f.ink)?;
             }
-            let hover = dc.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.10), None)?;
-            let placeholder = dc.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.14), None)?;
+            let [ir, ig, ib] = f.ink;
+            let hover = dc.CreateSolidColorBrush(&color(ir, ig, ib, 0.10), None)?;
+            let placeholder = dc.CreateSolidColorBrush(&color(ir, ig, ib, 0.14), None)?;
             for v in f.views {
                 let c = v.cell;
                 if c.bottom() < f.clip.y || c.y > f.clip.bottom() {
