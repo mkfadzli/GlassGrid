@@ -128,7 +128,14 @@ pub fn apps_box_rect(wa: Rect, groups: &[Rect], size: (i32, i32), gap: i32) -> R
         Some(l) if l - gap - w >= wa.x + gap => Rect::new(l - gap - w, top, w, h),
         Some(_) => {
             let below = groups.iter().map(|g| g.bottom()).max().unwrap_or(wa.y) + gap;
-            Rect::new(wa.x + gap, below.min(wa.bottom() - h).max(wa.y), w, h)
+            let right = groups.iter().map(|g| g.right()).max().unwrap_or(wa.x) + gap;
+            if below + h <= wa.bottom() || right + w > wa.right() {
+                // Below the groups (or, with no room anywhere, at the left edge anyway).
+                Rect::new(wa.x + gap, below.min(wa.bottom() - h).max(wa.y), w, h)
+            } else {
+                // Groups fill the height (a column down the left): beside them, not over them.
+                Rect::new(right, top.max(wa.y), w, h)
+            }
         }
         None => Rect::new(wa.x + gap, wa.y + gap, w, h),
     }
@@ -484,5 +491,16 @@ mod tests {
         // No room on the left: left edge of the work area anyway.
         let r = apps_box_rect(wa, &[Rect::new(100, 40, 340, 380)], (640, 400), 12);
         assert_eq!(r.x, 12);
+    }
+
+    #[test]
+    fn apps_box_goes_right_of_a_full_height_column_instead_of_over_it() {
+        // The real layout: one box down the left edge, full height (no room left of or below it).
+        let wa = Rect::new(0, 0, 2560, 1390);
+        let column = Rect::new(-9, 0, 462, 1126);
+        let r = apps_box_rect(wa, &[column], (806, 546), 15);
+        assert!(r.intersect(&column).is_none(), "{r:?} overlaps {column:?}");
+        assert_eq!((r.x, r.y), (column.right() + 15, 0));
+        assert!(r.right() <= wa.right() && r.bottom() <= wa.bottom());
     }
 }
