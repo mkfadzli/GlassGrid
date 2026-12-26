@@ -3,7 +3,7 @@
 use std::cell::{Cell, RefCell};
 
 use gg_core::{
-    cell_for_icon, clamp_to_work_areas, icon_for_height, snap_auto_size, BlurKind, Rect, AUTO_ROWS,
+    cell_px, clamp_to_work_areas, icon_for_height, snap_auto_size_px, BlurKind, Rect, AUTO_ROWS,
     ICON_MIN_DIP,
 };
 use windows::core::{w, Result, PCWSTR};
@@ -110,7 +110,7 @@ impl Metrics {
         icon_for_height((size.1 - self.chrome().1) as f32 / self.scale)
     }
     fn item_metrics(&self, size: (i32, i32)) -> crate::items::GridMetrics {
-        let cell = self.px(cell_for_icon(self.icon_dip(size)));
+        let cell = cell_px(self.icon_dip(size), self.scale);
         crate::items::GridMetrics {
             margin: self.margin,
             title: self.title,
@@ -121,7 +121,7 @@ impl Metrics {
     }
     /// Smallest window: one cell of the smallest icon.
     fn min_window(&self) -> (i32, i32) {
-        let cell = self.px(cell_for_icon(ICON_MIN_DIP));
+        let cell = cell_px(ICON_MIN_DIP, self.scale);
         let (cw, ch) = self.chrome();
         (cell + cw, cell + ch)
     }
@@ -130,12 +130,9 @@ impl Metrics {
 /// Window size (including the shadow margin) for `cols` columns × 5 rows of new-container icons.
 pub fn size_for_cells(dpi: u32, cols: u32) -> (i32, i32) {
     let m = Metrics::for_dpi(dpi);
-    let cell = cell_for_icon(NEW_ICON_DIP);
+    let cell = cell_px(NEW_ICON_DIP, m.scale);
     let (cw, ch) = m.chrome();
-    (
-        m.px(cell * cols as f32) + cw,
-        m.px(cell * AUTO_ROWS as f32) + ch,
-    )
+    (cell * cols as i32 + cw, cell * AUTO_ROWS as i32 + ch)
 }
 
 /// Smallest window size (one cell), for validating saved layouts.
@@ -719,11 +716,8 @@ fn on_sizing(hwnd: HWND, edge: u32, r: &mut RECT) {
     let (w, h) = if free {
         ((r.right - r.left).max(min_w), (r.bottom - r.top).max(min_h))
     } else {
-        let (sw, sh) = snap_auto_size(
-            (r.right - r.left - cw) as f32 / m.scale,
-            (r.bottom - r.top - ch) as f32 / m.scale,
-        );
-        (m.px(sw) + cw, m.px(sh) + ch)
+        let (sw, sh) = snap_auto_size_px(r.right - r.left - cw, r.bottom - r.top - ch, m.scale);
+        (sw + cw, sh + ch)
     };
     match edge {
         WMSZ_LEFT | WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT => r.left = r.right - w,
@@ -746,6 +740,7 @@ extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
             WM_DESTROY => {
+                crate::tooltip::forget(hwnd);
                 let _ = windows::Win32::System::Ole::RevokeDragDrop(hwnd);
                 LRESULT(0)
             }

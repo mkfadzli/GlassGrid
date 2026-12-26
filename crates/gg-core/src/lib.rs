@@ -15,8 +15,9 @@ pub use config::{
 };
 pub use fit::{wallpaper_dest, WallpaperFit};
 pub use geom::{
-    cell_for_icon, clamp_to_work_areas, columns_for, grid_dims, icon_for_height, snap_auto_size,
-    snap_size, GridSpec, Rect, AUTO_ROWS, ICON_MAX_DIP, ICON_MIN_DIP, ICON_STEP_DIP,
+    cell_for_icon, cell_px, clamp_to_work_areas, columns_for, grid_dims, icon_for_height,
+    snap_auto_size, snap_auto_size_px, snap_size, GridSpec, Rect, AUTO_ROWS, ICON_MAX_DIP,
+    ICON_MIN_DIP, ICON_STEP_DIP,
 };
 pub use items::{
     add_targets, choose_drop_effect, fnv1a64, runas_eligible, DropChoice, ItemRef, ItemTarget,

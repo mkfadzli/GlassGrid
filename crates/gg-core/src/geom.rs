@@ -141,6 +141,19 @@ pub fn columns_for(content_w_dip: f32, icon_dip: u32) -> u32 {
     ((content_w_dip.max(0.0) / cell_for_icon(icon_dip)).floor() as u32).max(1)
 }
 
+/// Pixel cell edge for an icon size at a display scale (the grid draws with this).
+pub fn cell_px(icon_dip: u32, scale: f32) -> i32 {
+    (cell_for_icon(icon_dip) * scale).round() as i32
+}
+
+/// Snap a content area (px) to exactly 5 rows and a whole number of columns of pixel cells.
+pub fn snap_auto_size_px(content_w: i32, content_h: i32, scale: f32) -> (i32, i32) {
+    let scale = scale.max(0.01);
+    let cell = cell_px(icon_for_height(content_h as f32 / scale), scale).max(1);
+    let cols = ((content_w as f32 / cell as f32).round() as i32).max(1);
+    (cols * cell, AUTO_ROWS as i32 * cell)
+}
+
 /// Snap a content area (DIP) so it holds exactly 5 rows at its icon size and a whole number
 /// of columns (nearest, at least 1).
 pub fn snap_auto_size(content_w_dip: f32, content_h_dip: f32) -> (f32, f32) {
@@ -176,6 +189,13 @@ mod tests {
         let (w, h) = snap_auto_size(330.0, 181.6);
         assert!((h - 182.0).abs() < 0.01, "{h}"); // 5 × 36.4
         assert!((w - 327.6).abs() < 0.01, "{w}"); // 9 × 36.4
+    }
+    #[test]
+    fn snap_px_holds_whole_pixel_cells() {
+        // 125 %: icon 36 → cell 46.8 DIP → 59 px. The snapped size must hold exactly 7 of the
+        // *pixel* cells the grid draws with (a DIP-based snap gave 410 px → only 6 columns).
+        let (w, h) = snap_auto_size_px(410, 293, 1.25);
+        assert_eq!((w, h), (7 * 59, 5 * 59));
     }
     #[test]
     fn snap_auto_size_minimum_is_one_column_five_rows_of_24() {
