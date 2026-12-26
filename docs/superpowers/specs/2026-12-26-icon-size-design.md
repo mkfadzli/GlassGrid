@@ -9,31 +9,33 @@ They want to resize the icons, so that today's box shows at least 4 rows.
 
 ## Decided by the user
 - **Icons only; names on hover.** Labels are not drawn. The full name shows in a tooltip.
-- **Icons keep their size when a box is resized.** A bigger box shows more icons, a smaller one scrolls.
-- **Fill the width:** as many columns as fit, evenly spaced. Today's box therefore shows **7×4 = 28**.
+- **The box decides the icon size, with 5 rows fixed.** The box's height sets the icon size so that 5 rows fit:
+  a taller box gives bigger icons, a shorter box smaller ones. Today's box starts at about **28**.
+- **Fill the width:** as many columns as fit. Today's box therefore shows **8×5 = 40**.
+- **Adding items never changes the size;** extra items scroll.
 - **Tooltip = the standard Windows tooltip control** (comctl32 v6, already in the manifest), not a custom glass one.
 
 ## My calls (the user can correct them)
-- **One icon size for all containers** (`prefs.icon_size`, DIP). Per-container sizes come with the
-  Phase 3 per-container appearance work.
-- **Default 36 DIP** (today's box then fits exactly 4 rows). Range **24–128**.
-- **Cell = icon + gap, square**, with `gap = round(icon / 4)` (36 → 45-DIP cells). Columns =
-  `floor(usable width / cell)`, at least 1; the grid is left-aligned with the existing padding.
-- **Changing the size:** right-click a container → **Icon size** → Small 28 · Medium 36 · Large 48 ·
-  Extra large 64 (the current size is checked; none is checked for a custom size). **Ctrl + mouse wheel**
-  over a container steps ±4 DIP, clamped to the range. Every container re-lays out at once. The change
-  is saved through the existing 500 ms debounced save.
+- **Sizing rule:** usable body height `H` (glass minus title minus 2 × padding, DIP) → cell `H / 5`;
+  cell = icon + gap with `gap = 0.3 × icon`, so `icon = cell / 1.3`. The result is **rounded to a multiple of 4 DIP**,
+  then clamped to **24–128**. Today's 181.6-DIP body → cell 36.3 → icon 27.9 → **28**. Rounding keeps the number
+  of distinct icon renders (and cache files) small.
+- **Below 24** (very short box): icons stay at 24 and fewer than 5 rows show, so it scrolls. **Above 128:** icons stay at
+  128 with extra space.
+- **Columns** = `floor(usable width / cell)`, at least 1, left-aligned with the existing padding.
+- **Each container sizes independently** (it follows from the rule). Nothing new is saved: the size is computed
+  from the box, so the layout file format does not change.
+- **No Icon size menu or Ctrl+wheel:** resizing the box is the control.
+- **While a resize is in progress** the existing bitmaps are scaled to the new size. When the resize ends
+  (`WM_EXITSIZEMOVE`), icons at the new pixel size are requested from the existing worker (the cache key already
+  includes px), so they end sharp, never stretched.
 - **Tooltip behaviour:** it appears after the system hover delay over an item and shows the item's
   display name (the same text the label showed). It hides on leave, on a press or drag start, and on
   scroll. Missing items show the name followed by " (not found)".
-- **Icons are rendered at the new pixel size** by the existing worker (the cache key already includes px),
-  so they stay sharp, not scaled. Sizes already in the cache load from disk.
-- **Old layouts:** a missing `icon_size` loads as 36. An out-of-range value is clamped, with a layout warning. No
-  schema bump (prefs are parsed field by field).
 
 ## Unchanged
 Hover highlight, dimming of missing items, insert marker while dragging, empty-container hint,
-open/menus/drag behaviour, wheel scrolling (plain wheel scrolls; Ctrl+wheel resizes).
+open/menus/drag behaviour, wheel scrolling.
 
 ## Approaches considered
 - **Standard Windows tooltip (chosen):** native look, light/dark aware, near-zero cost.
@@ -42,11 +44,11 @@ open/menus/drag behaviour, wheel scrolling (plain wheel scrolls; Ctrl+wheel resi
 - **Name shown in the title bar on hover:** cheap, but the title keeps changing as you move the mouse. Dropped.
 
 ## Non-goals
-Custom PNG/ICO icons, per-container sizes, label modes (icon with label, wrapping, colour), settings window.
+Custom PNG/ICO icons, a manual icon-size setting, label modes (icon with label, wrapping, colour), settings window.
 
 ## Done when
-- Unit tests: cell size and column/row count for a given icon size (36 DIP in a 320.8×181.6 DIP
-  body → 7 columns, 4 rows visible); clamp and step logic; prefs default and clamping.
-- Manual: today's box shows 7×4; tooltip shows the full name; menu and Ctrl+wheel change every container;
-  the size survives a restart; idle CPU still 0; no new network endpoints.
+- Unit tests: icon size from body height (181.6 DIP → 28; rounding to multiples of 4; clamping at 24 and 128);
+  columns for a width (320.8 DIP at icon 28 → cell 36.4 → 8 columns); at least 1 column.
+- Manual: today's box shows 5 rows of 28-DIP icons; a taller box gives bigger icons and stays sharp after
+  the resize ends; the tooltip shows the full name; idle CPU still 0; no new network endpoints.
 - The installed startup copy (`%LOCALAPPDATA%\Programs\GlassGrid`) is updated with the new build.
