@@ -3,8 +3,8 @@
 Glass desktop containers for Windows 11, written in Rust. Native Win32 + Direct2D + DirectComposition; no web runtime,
 no telemetry, no network access.
 
-> **Status: Phase 2 (core functionality).** Saved containers you can create, rename and delete; drop shortcuts,
-> files and folders in; open them by double-click. Themes and settings come in later phases (see `docs/TRACKER.md`).
+> **Status: Phase 3 (visual design), in progress.** Saved containers with preset themes, and an **Apps box** that
+> keeps every app shortcut off the desktop. Settings and custom themes come later (see `docs/TRACKER.md`).
 
 ## Build
 
@@ -20,7 +20,7 @@ The executable is `target\release\glassgrid.exe` (unsigned).
 ## Run
 
 ```powershell
-.\target\release\glassgrid.exe                    # your saved layout (first run: one "Apps" container)
+.\target\release\glassgrid.exe                    # your saved layout (first run: the Apps box)
 .\target\release\glassgrid.exe --containers=6     # demo: 6 empty containers, nothing read or saved
 .\target\release\glassgrid.exe --host=attached    # experimental: attach to the desktop window
 .\target\release\glassgrid.exe --blur=none        # tint only, no blur
@@ -40,18 +40,45 @@ The executable is `target\release\glassgrid.exe` (unsigned).
   Glass, Midnight Blue, Graphite, Arctic White, Smoky Glass, Crimson Glass, Minimal Transparent). The box
   previews each theme as you move through the list; Escape keeps the old one. **Apply to all containers**
   gives every box the clicked box's theme.
-- Right-click the tray icon for **New container**, **Start with Windows** and **Exit**.
+- Right-click the tray icon for **New container**, **Start with Windows**, **Move new app shortcuts into Apps**,
+  **Put app shortcuts back on the desktop** and **Exit**.
 - Layout: `%APPDATA%\GlassGrid\config.json` (backups in `backups\`); icon cache: `%LOCALAPPDATA%\GlassGrid\cache\icons`.
   Put an empty `portable.flag` next to the exe to keep everything in `.\data` instead.
 - Log file: `%LOCALAPPDATA%\GlassGrid\logs\glassgrid.log`.
 - Diagnostics environment variable: `GG_FORCE_ATTACH_FAIL=1` (test the attached-mode fallback).
 - `GG_DATA_DIR=<folder>` keeps the layout, backups and icon cache in that folder (used by tests and benchmarks).
 
+## Apps box
+
+One larger, resizable box that holds every app shortcut, so files and folders can stay on the desktop. It shows a
+real folder: `%OneDrive%\Apps Shortcuts` (or `%APPDATA%\GlassGrid\Shortcuts` without OneDrive).
+
+- **What moves in:** app shortcuts on your desktop (`.lnk` to a program, Store app links, `.url` game/app links such as
+  `steam://`, ClickOnce `.appref-ms`), including ones new installers create, about 2 s after they appear. Shortcuts to
+  documents, folders and web pages, and every other file, stay on the desktop. Shortcuts on the Public Desktop (shared
+  by all users) are copied in, never removed, so no admin rights are needed.
+- **Name clash:** a shortcut to the same program replaces the old one (which goes to the Recycle Bin); a different
+  one is kept as "Name (2)". Nothing is ever overwritten.
+- **Works like the desktop:** icons are 42 px with names underneath. Click, Ctrl+click, Shift+click or drag a
+  rectangle to select; arrows, Enter, Delete (Recycle Bin), F2 (rename), Ctrl+A/C/X/V, Esc. Right-click an item for
+  Windows' own menu (Open with, Send to, Pin to Start, Properties…); right-click empty space for Paste, Open folder
+  and Refresh. Drag icons to reorder them, out to the desktop or Explorer, or onto a group box (adds a link; the file
+  stays). Dropping files in follows Explorer's rules: same drive moves, another drive copies, Ctrl copies, Shift moves.
+- **Group boxes still work:** their items now point into the Apps folder; renaming in the Apps box updates them, and
+  they show dimmed if the file is deleted or renamed elsewhere.
+- **Keep one on the desktop:** drag it out of the Apps box onto the desktop; it is not moved in again.
+- **Undo:** every move and copy is logged in `%LOCALAPPDATA%\GlassGrid\logs\moves.csv`. Tray ▸ **Put app shortcuts
+  back on the desktop** moves them all back, sends the Public Desktop copies to the Recycle Bin and turns moving off.
+  Tray ▸ **Move new app shortcuts into Apps** turns it back on. Deleted shortcuts are in the Recycle Bin.
+- Deleting the Apps box keeps its folder and files, pauses moving, and it is not created again.
+
 ## Measure
 
 ```powershell
 .\benchmarks\measure.ps1 -Exe .\target\release\glassgrid.exe -Seconds 60 -HostMode bottom -Containers 8
 .\benchmarks\measure.ps1 -Exe .\target\release\glassgrid.exe -ConfigFixture .\benchmarks\fixtures\phase2-8x25.json -DataDir $env:TEMP\gg-bench
+.\benchmarks\make-apps-fixture.ps1 -OutDir $env:TEMP\gg-apps40   # adds an Apps box over 40 shortcuts
+.\benchmarks\measure.ps1 -Exe .\target\release\glassgrid.exe -ConfigFixture $env:TEMP\gg-apps40\apps-40.json -DataDir $env:TEMP\gg-apps40\data
 ```
 
 Results and method: `docs/benchmarks.md`. Design: `docs/superpowers/specs/`. Plans: `docs/superpowers/plans/`.

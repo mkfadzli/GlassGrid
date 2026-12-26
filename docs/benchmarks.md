@@ -14,6 +14,36 @@ All numbers below were measured, not estimated. Method: `benchmarks/measure.ps1`
 | Display | 1 monitor, 2560×1440, 125 % scaling |
 | Build | `cargo build --release` (LTO, codegen-units=1, panic=abort, stripped), Rust 1.99.1 |
 
+## Phase 3 — Apps box, 2026-12-26
+Fixture: `phase2-8x25` plus an Apps box (folder box, 42 px icons with names) over a folder of 40 shortcuts to
+System32 programs (`benchmarks/make-apps-fixture.ps1`). Software renderer, 60 s idle, `-DataDir`. No desktops are
+watched under `GG_DATA_DIR`, so the runs never touch the real desktop.
+
+| Run | Startup in-process / wall | Idle CPU (60 s) | Private | Working set | TCP / UDP |
+|---|---|---|---|---|---|
+| Cold (240 icons rendered) | 184 / 315 ms | 0 ms | 27.5 MB | 68.7 MB | 0 / 0 |
+| Warm 1 (240 from cache) | 150 / 214 ms | 46.9 ms (0.005 % of all cores) | 23.3 MB | 62.1 MB | 0 / 0 |
+| Warm 2 | 153 / 213 ms | 0 ms | 23.2 MB | 61.6 MB | 0 / 0 |
+
+Findings while measuring (both fixed before these runs):
+- Item names were drawn with `D2D1_DRAW_TEXT_OPTIONS_CLIP`. With the software rasterizer that cost about 18 MB of
+  private memory for 40 names (38–49 MB, swinging between repaints). Isolated by switching one thing at a time
+  (no names 19 MB; grayscale text unchanged; no shadow pass 29–32 MB; no clip option 22 MB). Names now use an
+  axis-aligned clip: 22 MB, flat over 300 forced repaints.
+- The folder watcher and the first sync followed the default Apps location instead of the box's own folder.
+
+Opening Windows' context menu on an Apps-box item loads the user's shell extensions into GlassGrid (antivirus,
+archivers, editors): private memory measured 35 MB afterwards in a scratch run, 24 MB before.
+
+Behaviour checks (scratch folders, synthetic input only with the desktop or the scratch GlassGrid in front):
+click / Ctrl / Shift / rectangle selection; arrows, Ctrl+A, Esc; F2 and the shell menu's Rename (group link follows
+the new name); Delete names the groups that also show the file, then the Recycle Bin, no second prompt; the full
+Windows menu (36 entries including shell extensions); reorder by drag; drag onto a group box adds a link and keeps the
+file; files dropped from another program are moved (same drive) or copied (copy-only source), folders refused;
+Ctrl+C / Ctrl+V makes "Files - Copy"; a rename outside GlassGrid shows as remove + add and dims the group link, which
+brightens with its icon when the file returns; group boxes never take focus; the focused Apps box stays directly
+above the desktop in z-order; idle CPU 0 ms.
+
 ## Phase 3 (second slice) — theme presets, 2026-12-26
 Same method and fixture as the first slice (`phase2-8x25`, software renderer, 60 s idle, `-DataDir`).
 All boxes use the default Obsidian Glass theme. Two warm runs (icons from cache):

@@ -8,10 +8,18 @@ Last updated: 2026-12-26 · Branch: `phase1-poc` (Phase 2 work continues on the 
 |---|---|
 | 1 — Technical proof of concept | **Done** — all checks and targets met; see `docs/benchmarks.md` |
 | 2 — Core functionality (multiple containers model, grid engine, drag-and-drop, launching, icons, persistence) | **Done** (pending final review) — see `docs/benchmarks.md` § Phase 2 |
-| 3 — Visual design (themes, customization panel, presets, animations) | **In progress**: icon-only containers with size set by box height, name tooltips; 9 preset themes per box from the right-click menu with live preview (done). Custom themes, customization panel, save/export/import, animations pending |
+| 3 — Visual design (themes, customization panel, presets, animations) | **In progress**: icon-only containers with size set by box height, name tooltips; 9 preset themes per box from the right-click menu with live preview; the Apps box (done). Custom themes, customization panel, save/export/import, animations pending |
 | 4 — Advanced desktop integration (multi-monitor, DPI, layouts, context menus, full tray, snapping, hotkeys) | Pending |
 | 5 — Reliability and optimization (crash recovery, backup, safety, accessibility, tests) | Pending |
 | 6 — Production release (installer, upgrade/uninstall tests, docs, artifacts) | Pending |
+
+## Completed (Phase 3 — Apps box)
+- Folder boxes: a box that shows a real folder (`%OneDrive%\Apps Shortcuts`), 42 px icons with two-line names, free resize; synced on every change (watcher, 250 ms coalescing), order kept.
+- Mover: app shortcuts on the user desktop are moved in once settled (2 s), Public Desktop ones copied; same-target clash replaces (old to the Recycle Bin), different target becomes "Name (2)"; cloud placeholders and locked files retried; every action in `moves.csv`; tray toggle and "Put back" undo.
+- One-time migration of the old `%APPDATA%\GlassGrid\Shortcuts` into the Apps folder, group links repointed in the same step.
+- Desktop-style interaction in the Apps box: selection (click, Ctrl, Shift, rectangle), keyboard, Windows' own context menu, clipboard, rename, Recycle-Bin delete, drag out (shell drag loop), Explorer drop rules, reorder.
+- Group links into the Apps folder follow renames made in GlassGrid and dim live when a file goes.
+- Tests: `cargo test --workspace`: 126 passed (gg-core 108, gg-win 18).
 
 ## Completed (Phase 2)
 - Saved layout: versioned `config.json` (lenient load, atomic save, debounced 500 ms), backups (10 newest + 1/day for 7 days), damaged-file recovery, newer-version files left untouched (read-only run). Portable mode via `portable.flag`.
@@ -23,7 +31,7 @@ Last updated: 2026-12-26 · Branch: `phase1-poc` (Phase 2 work continues on the 
 - Tests: `cargo test --workspace`: 72 passed (gg-core 67, gg-win 5).
 
 ## Deferred from Phase 2 (planned for later phases)
-- Undo; managed storage; dragging items out of a container to Explorer; the Shift+right-click native shell menu; keyboard navigation; per-item custom icons and labels in the UI; multi-monitor/DPI re-layout.
+- Undo; managed storage; dragging items out of a group box to Explorer; the native shell menu and keyboard navigation in group boxes (both done for the Apps box); per-item custom icons and labels in the UI; multi-monitor/DPI re-layout.
 
 ## Completed (Phase 1)
 - Cargo workspace: `gg-core` (geometry, grid snap, work-area clamp, wallpaper fit math, blur-source choice; 14 unit tests) and `gg-win`.
@@ -39,6 +47,7 @@ Last updated: 2026-12-26 · Branch: `phase1-poc` (Phase 2 work continues on the 
 - None. Explorer restart verified in both host modes.
 
 ## Known issues
+- Apps box: rename is a small dialog (not in-place editing as on the desktop). Opening the shell menu loads the user's shell extensions into GlassGrid (private memory ≈ 35 MB afterwards).
 - Working set with 200 icons is 57–64 MB (shared shell DLL pages); private memory 24–27 MB, within the 50 MB target.
 - No visible scroll indicator in long containers (wheel only). Wheel scrolling needs Windows' default "Scroll inactive windows when I hover over them" setting (GlassGrid never takes focus).
 - A layout rect written with fractional numbers (e.g. `380.0`) is treated as invalid and the container is dropped (a backup is kept).
@@ -50,7 +59,7 @@ Last updated: 2026-12-26 · Branch: `phase1-poc` (Phase 2 work continues on the 
 - Tray icon uses the stock application icon (GlassGrid icon comes with Phase 3).
 
 ## Test results
-- `cargo test --workspace`: 94 passed (Phase 3 slice 2). Slice 1: 84. Phase 2: 72. Phase 1: 14.
+- `cargo test --workspace`: 126 passed (Apps box). Phase 3 slice 2: 94. Slice 1: 84. Phase 2: 72. Phase 1: 14.
 - `cargo clippy --workspace --release -- -D warnings`: clean.
 - Behaviour checks: see `docs/benchmarks.md` § Phase 1 behaviour checks.
 
