@@ -214,7 +214,25 @@ pub fn is_folder(hwnd: HWND) -> bool {
 pub fn item_grid_of(hwnd: HWND) -> gg_core::ItemGrid {
     let r = screen_rect(hwnd);
     let size = (r.w, r.h);
-    crate::items::grid_for(size, Metrics::of(hwnd).item_metrics(size))
+    let n = match (app(), id_of(hwnd)) {
+        (Some(a), Some(id)) => crate::items::item_count(&a, id),
+        _ => 0,
+    };
+    laid_out(
+        crate::items::grid_for(size, Metrics::of(hwnd).item_metrics(size)),
+        is_folder(hwnd),
+        n,
+    )
+}
+
+/// The Apps box arranges its `n` items as the desktop does, down each column first; group
+/// boxes keep reading order (their height sets the icon size).
+fn laid_out(g: gg_core::ItemGrid, folder: bool, n: usize) -> gg_core::ItemGrid {
+    if folder {
+        g.flowing_down(n)
+    } else {
+        g
+    }
 }
 
 pub fn scroll_of(a: &App, id: u64) -> i32 {
@@ -281,10 +299,21 @@ pub fn set_preview(hwnd: HWND, theme: Option<ThemeId>) {
     }
 }
 
-/// Thin vertical bar at insert position `i` (window px).
+/// Thin bar at insert position `i` (window px): vertical between items in reading order,
+/// horizontal when items run down the columns.
 fn marker_rect(g: &gg_core::ItemGrid, i: usize, n: usize, scroll: i32, scale: f32) -> Rect {
     let w = (2.0 * scale).round().max(2.0) as i32;
     let pad = (8.0 * scale) as i32;
+    if g.rows() > 0 {
+        let (y, cell) = if i < n || n == 0 {
+            let c = g.cell_rect(i.min(n), scroll);
+            (c.y, c)
+        } else {
+            let c = g.cell_rect(n - 1, scroll);
+            (c.bottom(), c)
+        };
+        return Rect::new(cell.x + pad, y - w / 2, cell.w - 2 * pad, w);
+    }
     let (x, cell) = if i < n || n == 0 {
         let c = g.cell_rect(i.min(n), scroll);
         (c.x, c)
@@ -621,7 +650,11 @@ fn render(hwnd: HWND) {
         return;
     }
     let title = wd.title.borrow().clone();
-    let grid = crate::items::grid_for((sr.w, sr.h), m.item_metrics((sr.w, sr.h)));
+    let grid = laid_out(
+        crate::items::grid_for((sr.w, sr.h), m.item_metrics((sr.w, sr.h))),
+        is_folder(hwnd),
+        crate::items::item_count(&a, wd.id),
+    );
     // Any size change (drag, DPI, display, programmatic) lands here: keep the offset valid.
     let scroll = grid.clamp_offset(scroll_of(&a, wd.id), crate::items::item_count(&a, wd.id));
     // try_borrow: render can run while a caller holds the container list; then skip the write.
@@ -1045,5 +1078,27 @@ extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
             }
             _ => DefWindowProcW(hwnd, msg, wp, lp),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_drop_marker_lies_across_a_column_when_items_flow_down() {
+        let g = gg_core::ItemGrid::new(Rect::new(0, 0, 300, 500), 100, 100).flowing_down(7);
+        // Before item 6 (second column, second row): a horizontal bar at that cell's top.
+        let m = marker_rect(&g, 6, 7, 0, 1.0);
+        assert_eq!(
+            (m.y, m.w > m.h, m.x >= 100 && m.right() <= 200),
+            (100 - 1, true, true)
+        );
+        // After the last item: under it.
+        assert_eq!(marker_rect(&g, 7, 7, 0, 1.0).y, 200 - 1);
+        // Reading order keeps the vertical bar.
+        let flat = gg_core::ItemGrid::new(Rect::new(0, 0, 300, 500), 100, 100);
+        let v = marker_rect(&flat, 1, 7, 0, 1.0);
+        assert!(v.h > v.w);
     }
 }

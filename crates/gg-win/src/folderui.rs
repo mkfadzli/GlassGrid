@@ -432,7 +432,12 @@ fn on_key(hwnd: HWND, vk: u16) -> bool {
     if let Some(dir) = arrow {
         let g = container::item_grid_of(hwnd);
         let focus = with_sel(id, |s| {
-            s.arrow(dir, g.cols, n, key_down(VK_SHIFT.0));
+            // Items run down the columns: arrows move along the column, then across.
+            let (dir, along) = match g.rows() {
+                0 => (dir, g.cols),
+                rows => (dir.transposed(), rows),
+            };
+            s.arrow(dir, along, n, key_down(VK_SHIFT.0));
             s.focus()
         });
         if let Some(f) = focus {

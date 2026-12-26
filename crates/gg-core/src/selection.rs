@@ -10,6 +10,19 @@ pub enum Arrow {
     Down,
 }
 
+impl Arrow {
+    /// The arrow for a grid whose items run down the columns: `arrow` with the column length in
+    /// place of `cols` then moves Down to the next item and Right one column over.
+    pub fn transposed(self) -> Arrow {
+        match self {
+            Arrow::Left => Arrow::Up,
+            Arrow::Up => Arrow::Left,
+            Arrow::Right => Arrow::Down,
+            Arrow::Down => Arrow::Right,
+        }
+    }
+}
+
 /// Selected item indices, plus the anchor (Shift ranges start here) and the focus (the item the
 /// keyboard is on).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -122,6 +135,21 @@ impl Selection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transposed_arrows_swap_the_axes() {
+        assert_eq!(Arrow::Up.transposed(), Arrow::Left);
+        assert_eq!(Arrow::Left.transposed(), Arrow::Up);
+        assert_eq!(Arrow::Down.transposed(), Arrow::Right);
+        assert_eq!(Arrow::Right.transposed(), Arrow::Down);
+        // Items flowing down 5 rows: Down is the next item, Right the item 5 further.
+        let mut s = Selection::default();
+        s.click(1);
+        s.arrow(Arrow::Down.transposed(), 5, 12, false);
+        assert_eq!(s.items(), vec![2]);
+        s.arrow(Arrow::Right.transposed(), 5, 12, false);
+        assert_eq!(s.items(), vec![7]);
+    }
 
     #[test]
     fn remap_follows_items_when_the_list_changes() {

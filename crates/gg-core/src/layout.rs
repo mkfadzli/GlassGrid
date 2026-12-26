@@ -10,6 +10,8 @@ pub struct ItemGrid {
     pub cell_w: i32,
     pub cell_h: i32,
     pub cols: u32,
+    /// Rows per column when items run down the columns first; 0 = reading order.
+    down_rows: u32,
 }
 
 impl ItemGrid {
@@ -21,12 +23,48 @@ impl ItemGrid {
             cell_w,
             cell_h: cell_h.max(1),
             cols,
+            down_rows: 0,
+        }
+    }
+
+    /// The same cells for `n` items, filled top to bottom and then left to right, as the desktop
+    /// arranges icons. Columns use the box's full height; when every column is full they grow
+    /// longer and the box scrolls.
+    pub fn flowing_down(self, n: usize) -> Self {
+        let fit = (self.area.h / self.cell_h).max(1) as u32;
+        let need = n.div_ceil(self.cols as usize) as u32;
+        Self {
+            down_rows: fit.max(need),
+            ..self
+        }
+    }
+
+    /// Rows per column when flowing down (0 in reading order).
+    pub fn rows(&self) -> u32 {
+        self.down_rows
+    }
+
+    /// (row, col) of an item.
+    fn place(&self, index: usize) -> (i32, i32) {
+        match self.down_rows as usize {
+            0 => {
+                let cols = self.cols as usize;
+                ((index / cols) as i32, (index % cols) as i32)
+            }
+            rows => ((index % rows) as i32, (index / rows) as i32),
+        }
+    }
+
+    /// The item index at (row, col), if that cell can hold one.
+    fn index_at(&self, row: usize, col: usize) -> Option<usize> {
+        match self.down_rows as usize {
+            0 => Some(row * self.cols as usize + col),
+            rows => (row < rows).then_some(col * rows + row),
         }
     }
 
     pub fn cell_rect(&self, index: usize, scroll: i32) -> Rect {
-        let cols = self.cols as usize;
-        let (row, col) = ((index / cols) as i32, (index % cols) as i32);
+        let (row, col) = self.place(index);
         Rect::new(
             self.area.x + col * self.cell_w,
             self.area.y + row * self.cell_h - scroll,
@@ -36,7 +74,10 @@ impl ItemGrid {
     }
 
     pub fn content_height(&self, n: usize) -> i32 {
-        n.div_ceil(self.cols as usize) as i32 * self.cell_h
+        match self.down_rows {
+            0 => n.div_ceil(self.cols as usize) as i32 * self.cell_h,
+            rows => rows as i32 * self.cell_h,
+        }
     }
 
     /// A stored scroll offset made valid for this grid (the box or cell size may have changed).
@@ -48,8 +89,8 @@ impl ItemGrid {
         (self.content_height(n) - self.area.h).max(0)
     }
 
-    /// (row, col, x offset inside the cell) for a point, in scrolled content space.
-    fn locate(&self, x: i32, y: i32, scroll: i32) -> (usize, usize, i32) {
+    /// (row, col, x offset, y offset inside the cell) for a point, in scrolled content space.
+    fn locate(&self, x: i32, y: i32, scroll: i32) -> (usize, usize, i32, i32) {
         let cx = x - self.area.x;
         let cy = (y - self.area.y + scroll).max(0);
         let col = (cx.max(0) / self.cell_w).min(self.cols as i32 - 1);
@@ -57,6 +98,7 @@ impl ItemGrid {
             (cy / self.cell_h) as usize,
             col as usize,
             cx - col * self.cell_w,
+            cy % self.cell_h,
         )
     }
 
@@ -66,15 +108,20 @@ impl ItemGrid {
         if x < a.x || y < a.y || x >= a.right() || y >= a.bottom() {
             return None;
         }
-        let (row, col, _) = self.locate(x, y, scroll);
-        let i = row * self.cols as usize + col;
+        let (row, col, _, _) = self.locate(x, y, scroll);
+        let i = self.index_at(row, col)?;
         (i < n && x < a.x + self.cols as i32 * self.cell_w).then_some(i)
     }
 
     /// Where a dragged item would be inserted (0..=n).
     pub fn insert_index(&self, n: usize, x: i32, y: i32, scroll: i32) -> usize {
-        let (row, col, off) = self.locate(x, y, scroll);
-        let i = row * self.cols as usize + col + usize::from(off >= self.cell_w / 2);
+        let (row, col, off_x, off_y) = self.locate(x, y, scroll);
+        let i = match self.down_rows as usize {
+            0 => row * self.cols as usize + col + usize::from(off_x >= self.cell_w / 2),
+            // Down a column: before or after the cell by the point's height in it.
+            rows if row >= rows => (col + 1) * rows,
+            rows => col * rows + row + usize::from(off_y >= self.cell_h / 2),
+        };
         i.min(n)
     }
 }
@@ -116,6 +163,35 @@ pub fn move_many<T: Clone>(items: &[T], picked: &[usize], to: usize) -> Vec<T> {
 mod tests {
     use super::*;
     use crate::Rect;
+
+    #[test]
+    fn flowing_down_fills_each_column_top_to_bottom() {
+        // 3 columns × 5 rows fit; 7 items: 5 down the first column, 2 in the second.
+        let g = ItemGrid::new(Rect::new(0, 0, 300, 500), 100, 100).flowing_down(7);
+        assert_eq!((g.cols, g.rows()), (3, 5));
+        assert_eq!(g.cell_rect(4, 0), Rect::new(0, 400, 100, 100));
+        assert_eq!(g.cell_rect(5, 0), Rect::new(100, 0, 100, 100));
+        assert_eq!(g.content_height(7), 500);
+        assert_eq!(g.hit(7, 150, 150, 0), Some(6));
+        assert_eq!(g.hit(7, 150, 250, 0), None);
+        assert_eq!(g.insert_index(7, 150, 20, 0), 5);
+        assert_eq!(g.insert_index(7, 150, 80, 0), 6);
+    }
+
+    #[test]
+    fn flowing_down_grows_the_columns_when_the_box_is_full() {
+        let g = ItemGrid::new(Rect::new(0, 0, 300, 500), 100, 100).flowing_down(20);
+        assert_eq!(g.rows(), 7);
+        assert_eq!(g.cell_rect(7, 0), Rect::new(100, 0, 100, 100));
+        assert_eq!(g.max_scroll(20), 200);
+    }
+
+    #[test]
+    fn reading_order_is_unchanged() {
+        let g = ItemGrid::new(Rect::new(0, 0, 300, 500), 100, 100);
+        assert_eq!(g.cell_rect(4, 0), Rect::new(100, 100, 100, 100));
+        assert_eq!(g.content_height(7), 300);
+    }
 
     #[test]
     fn move_many_keeps_selected_order_at_insert_point() {
