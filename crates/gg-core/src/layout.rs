@@ -39,6 +39,11 @@ impl ItemGrid {
         n.div_ceil(self.cols as usize) as i32 * self.cell_h
     }
 
+    /// A stored scroll offset made valid for this grid (the box or cell size may have changed).
+    pub fn clamp_offset(&self, scroll: i32, n: usize) -> i32 {
+        clamp_scroll(scroll, self.max_scroll(n))
+    }
+
     pub fn max_scroll(&self, n: usize) -> i32 {
         (self.content_height(n) - self.area.h).max(0)
     }
@@ -95,6 +100,13 @@ mod tests {
     use super::*;
     use crate::Rect;
 
+    #[test]
+    fn clamp_offset_drops_stale_scroll_after_growing() {
+        // 8 items fit a 4-column grid with no scrolling: a stale offset of 200 must become 0.
+        assert_eq!(g4().clamp_offset(200, 8), 0);
+        assert_eq!(g4().clamp_offset(30, 200), 30);
+        assert_eq!(g4().clamp_offset(-5, 200), 0);
+    }
     fn g4() -> ItemGrid {
         ItemGrid::new(Rect::new(10, 40, 330, 360), 80, 90)
     }

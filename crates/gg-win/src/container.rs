@@ -3,7 +3,7 @@
 use std::cell::{Cell, RefCell};
 
 use gg_core::{
-    cell_px, clamp_to_work_areas, icon_for_height, snap_auto_size_px, BlurKind, Rect, AUTO_ROWS,
+    cell_px, clamp_to_work_areas, icon_for_height_px, snap_auto_size_px, BlurKind, Rect, AUTO_ROWS,
     ICON_MIN_DIP,
 };
 use windows::core::{w, Result, PCWSTR};
@@ -107,7 +107,7 @@ impl Metrics {
     }
     /// Icon size (DIP) for a window of this size: 5 rows fit the content height.
     fn icon_dip(&self, size: (i32, i32)) -> u32 {
-        icon_for_height((size.1 - self.chrome().1) as f32 / self.scale)
+        icon_for_height_px(size.1 - self.chrome().1, self.scale)
     }
     fn item_metrics(&self, size: (i32, i32)) -> crate::items::GridMetrics {
         let cell = cell_px(self.icon_dip(size), self.scale);
@@ -523,7 +523,14 @@ fn render(hwnd: HWND) {
     }
     let title = wd.title.borrow().clone();
     let grid = crate::items::grid_for((sr.w, sr.h), m.item_metrics((sr.w, sr.h)));
-    let scroll = scroll_of(&a, wd.id);
+    // Any size change (drag, DPI, display, programmatic) lands here: keep the offset valid.
+    let scroll = grid.clamp_offset(scroll_of(&a, wd.id), crate::items::item_count(&a, wd.id));
+    // try_borrow: render can run while a caller holds the container list; then skip the write.
+    if let Ok(mut list) = a.containers.try_borrow_mut() {
+        if let Some(c) = list.iter_mut().find(|c| c.id == wd.id) {
+            c.scroll = scroll;
+        }
+    }
     // Labels, icons and state resolved before drawing (no layout borrow is held while presenting).
     let items: Vec<(Rect, String, u64, gg_core::ItemTarget)> = a
         .config

@@ -146,10 +146,21 @@ pub fn cell_px(icon_dip: u32, scale: f32) -> i32 {
     (cell_for_icon(icon_dip) * scale).round() as i32
 }
 
+/// Icon size for a content height in *pixels*: like `icon_for_height`, then stepped down until
+/// 5 rows of whole-pixel cells really fit (rounding up could otherwise clip the 5th row).
+pub fn icon_for_height_px(content_h: i32, scale: f32) -> u32 {
+    let scale = scale.max(0.01);
+    let mut icon = icon_for_height(content_h as f32 / scale);
+    while icon > ICON_MIN_DIP && AUTO_ROWS as i32 * cell_px(icon, scale) > content_h {
+        icon -= ICON_STEP_DIP;
+    }
+    icon.max(ICON_MIN_DIP)
+}
+
 /// Snap a content area (px) to exactly 5 rows and a whole number of columns of pixel cells.
 pub fn snap_auto_size_px(content_w: i32, content_h: i32, scale: f32) -> (i32, i32) {
     let scale = scale.max(0.01);
-    let cell = cell_px(icon_for_height(content_h as f32 / scale), scale).max(1);
+    let cell = cell_px(icon_for_height_px(content_h, scale), scale).max(1);
     let cols = ((content_w as f32 / cell as f32).round() as i32).max(1);
     (cols * cell, AUTO_ROWS as i32 * cell)
 }
@@ -191,10 +202,21 @@ mod tests {
         assert!((w - 327.6).abs() < 0.01, "{w}"); // 9 × 36.4
     }
     #[test]
+    fn icon_px_steps_down_until_five_rows_fit() {
+        // 150 %: 272 px content → 28 by DIP, but 5 × cell_px(28) = 275 > 272 → 24 (5 × 47 = 235).
+        assert_eq!(icon_for_height_px(272, 1.5), 24);
+        // The user's 446×312 box at 125 %: 226 px content, 5 × 45 = 225 fits → stays 28.
+        assert_eq!(icon_for_height_px(226, 1.25), 28);
+        assert_eq!(snap_auto_size_px(410, 226, 1.25).1, 5 * 45);
+        // Never below the minimum, even when nothing fits.
+        assert_eq!(icon_for_height_px(10, 1.0), ICON_MIN_DIP);
+    }
+    #[test]
     fn snap_px_holds_whole_pixel_cells() {
         // 125 %: icon 36 → cell 46.8 DIP → 59 px. The snapped size must hold exactly 7 of the
         // *pixel* cells the grid draws with (a DIP-based snap gave 410 px → only 6 columns).
-        let (w, h) = snap_auto_size_px(410, 293, 1.25);
+        // (293 px would no longer hold 5 rows of 59 px; the snap then picks icon 32 instead.)
+        let (w, h) = snap_auto_size_px(410, 295, 1.25);
         assert_eq!((w, h), (7 * 59, 5 * 59));
     }
     #[test]

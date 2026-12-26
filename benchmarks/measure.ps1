@@ -19,9 +19,14 @@ param(
 $ErrorActionPreference = 'Stop'
 $log = Join-Path $env:LOCALAPPDATA 'GlassGrid\logs\glassgrid.log'
 
-Get-Process glassgrid -ErrorAction SilentlyContinue | Stop-Process -Force
-Start-Sleep -Milliseconds 500
-Remove-Item $log -ErrorAction SilentlyContinue
+# Never stop or touch the user's own GlassGrid, and never delete its log: a run with -DataDir has its
+# own single-instance lock; demo mode needs the plain lock, so it refuses to run beside another copy.
+if (-not $ConfigFixture -and (Get-Process glassgrid -ErrorAction SilentlyContinue)) {
+    throw "GlassGrid is running. Close it first, or measure with -ConfigFixture/-DataDir."
+}
+# Read only the lines this run appends to the shared log.
+$logSkip = if (Test-Path $log) { @(Get-Content $log).Count } else { 0 }
+function Get-RunLog { if (Test-Path $log) { @(Get-Content $log | Select-Object -Skip $logSkip) } else { @() } }
 
 $launchArgs = @("--host=$HostMode")
 if ($ConfigFixture) {
@@ -42,7 +47,7 @@ $inProc = $null
 while ((Get-Date) -lt $deadline -and -not $inProc) {
     Start-Sleep -Milliseconds 20
     if (Test-Path $log) {
-        $m = Select-String -Path $log -Pattern 'startup_ms=(\d+)' | Select-Object -First 1
+        $m = Get-RunLog | Select-String -Pattern 'startup_ms=(\d+)' | Select-Object -First 1
         if ($m) { $inProc = [int]$m.Matches[0].Groups[1].Value }
     }
 }
@@ -66,7 +71,7 @@ $udp = @(Get-NetUDPEndpoint -OwningProcess $p.Id -ErrorAction SilentlyContinue).
     Containers          = $Containers
     Fixture             = if ($ConfigFixture) { Split-Path $ConfigFixture -Leaf } else { 'demo' }
     IconCacheFilesBefore = if ($ConfigFixture) { $cacheFiles } else { $null }
-    IconLog             = (Select-String -Path $log -Pattern 'icons: .*' | Select-Object -Last 1).Matches.Value
+    IconLog             = (Get-RunLog | Select-String -Pattern 'icons: .*' | Select-Object -Last 1).Matches.Value
     StartupInProcessMs  = $inProc
     StartupWallMs       = $wall
     IdleSeconds         = $Seconds
@@ -80,3 +85,5 @@ $udp = @(Get-NetUDPEndpoint -OwningProcess $p.Id -ErrorAction SilentlyContinue).
     UdpEndpoints        = $udp
 }
 
+# Stop only the instance this run started.
+Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
