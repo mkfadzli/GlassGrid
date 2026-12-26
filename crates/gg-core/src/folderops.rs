@@ -63,6 +63,27 @@ pub fn links_into(cfg: &Config, dir: &str) -> Vec<(u64, String)> {
         .collect()
 }
 
+/// The folders shown by folder boxes, in layout order, each once (case-insensitive).
+pub fn box_folders(cfg: &Config) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for f in cfg
+        .containers
+        .iter()
+        .filter(|c| c.kind == ContainerKind::Folder)
+        .filter_map(|c| c.folder.clone())
+    {
+        if !out.iter().any(|o| o.eq_ignore_ascii_case(&f)) {
+            out.push(f);
+        }
+    }
+    out
+}
+
+/// Where new app shortcuts go: the first folder box's folder (`None`: no Apps box).
+pub fn apps_folder(cfg: &Config) -> Option<String> {
+    box_folders(cfg).into_iter().next()
+}
+
 const BAD_CHARS: &[char] = &['\\', '/', ':', '*', '?', '"', '<', '>', '|'];
 
 /// The new full path when `old` is renamed to `new_stem` (the name shown, without extension):
@@ -168,6 +189,31 @@ mod tests {
             .map(|(_, p)| p)
             .collect();
         assert_eq!(got, vec![r"c:\a\JAN.lnk".to_string()]);
+    }
+
+    #[test]
+    fn box_folders_come_from_the_folder_boxes_deduplicated() {
+        let mut cfg = Config::default();
+        assert_eq!(apps_folder(&cfg), None);
+        let mut a = group("Apps", ContainerKind::Folder, &[]);
+        a.folder = Some(r"D:\OneDrive\Apps Shortcuts".into());
+        let mut b = group("More", ContainerKind::Folder, &[]);
+        b.folder = Some(r"d:\onedrive\apps shortcuts".into());
+        let mut c = group("Tools", ContainerKind::Folder, &[]);
+        c.folder = Some(r"C:\Tools".into());
+        cfg.containers.push(group("AI", ContainerKind::Refs, &[]));
+        cfg.containers.extend([a, b, c]);
+        assert_eq!(
+            box_folders(&cfg),
+            vec![
+                r"D:\OneDrive\Apps Shortcuts".to_string(),
+                r"C:\Tools".to_string()
+            ]
+        );
+        assert_eq!(
+            apps_folder(&cfg),
+            Some(r"D:\OneDrive\Apps Shortcuts".to_string())
+        );
     }
 
     #[test]

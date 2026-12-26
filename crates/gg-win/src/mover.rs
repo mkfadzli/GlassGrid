@@ -251,15 +251,12 @@ pub fn sweep(a: &App) {
     if a.persist != Persist::Normal || !a.config.borrow().prefs.auto_move {
         return;
     }
-    let apps = crate::folderbox::apps_dir();
-    // No Apps box (the user deleted it): nothing would show the moved shortcuts.
-    let shown = a
-        .config
-        .borrow()
-        .containers
-        .iter()
-        .any(|c| c.kind == gg_core::ContainerKind::Folder);
-    if !apps.is_dir() || !shown {
+    // Into the folder the Apps box shows; no Apps box (the user deleted it): nothing would show
+    // the moved shortcuts, so nothing moves.
+    let Some(apps) = gg_core::apps_folder(&a.config.borrow()).map(PathBuf::from) else {
+        return;
+    };
+    if !apps.is_dir() {
         return;
     }
     let (exceptions, copies) = {

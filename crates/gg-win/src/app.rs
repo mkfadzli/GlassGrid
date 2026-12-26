@@ -605,11 +605,16 @@ pub fn run(cli: Cli, start: Instant) -> Result<()> {
     if persist == Persist::Normal {
         // The Apps box replaces the empty "Apps" group a fresh layout used to get.
         crate::folderbox::ensure_apps_box(&app);
-        crate::folderbox::start_watcher(
-            app.main.get(),
-            crate::folderbox::apps_dir(),
-            crate::folderbox::WM_APP_FOLDER_CHANGED,
-        );
+        // Each folder box shows its own folder: sync now, then watch every one of them.
+        crate::folderbox::sync_all(&app);
+        let folders = gg_core::box_folders(&app.config.borrow());
+        for f in folders {
+            crate::folderbox::start_watcher(
+                app.main.get(),
+                std::path::PathBuf::from(f),
+                crate::folderbox::WM_APP_FOLDER_CHANGED,
+            );
+        }
         crate::mover::start(app.main.get());
         crate::mover::sweep(&app);
     }

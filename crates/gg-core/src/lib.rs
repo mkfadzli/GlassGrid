@@ -20,7 +20,9 @@ pub use config::{
     RendererMode, SCHEMA_VERSION,
 };
 pub use fit::{wallpaper_dest, WallpaperFit};
-pub use folderops::{file_drop_effect, groups_showing, links_into, renamed_path, FileDrop};
+pub use folderops::{
+    apps_folder, box_folders, file_drop_effect, groups_showing, links_into, renamed_path, FileDrop,
+};
 pub use geom::{
     cell_for_icon, cell_px, clamp_to_work_areas, columns_for, grid_dims, icon_for_height,
     icon_for_height_px, labelled_cell, snap_auto_size, snap_auto_size_px, snap_size, GridSpec,

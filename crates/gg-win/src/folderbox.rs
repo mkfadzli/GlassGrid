@@ -274,7 +274,9 @@ pub fn ensure_apps_box(a: &App) {
 /// repointing every group item in the same step. A name already in the Apps folder is skipped.
 /// Saves at once so the layout never points at the old place after a crash.
 pub fn migrate_old_shortcuts(a: &App) {
-    let (old, new) = (old_shortcuts_dir(), apps_dir());
+    // Into the folder an existing Apps box shows, else where the Apps box will be created.
+    let target = gg_core::apps_folder(&a.config.borrow()).map(PathBuf::from);
+    let (old, new) = (old_shortcuts_dir(), target.unwrap_or_else(apps_dir));
     if !old.is_dir()
         || old
             .to_string_lossy()
