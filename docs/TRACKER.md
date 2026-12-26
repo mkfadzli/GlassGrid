@@ -8,7 +8,7 @@ Last updated: 2026-12-26 · Branch: `phase1-poc` (Phase 2 work continues on the 
 |---|---|
 | 1 — Technical proof of concept | **Done** — all checks and targets met; see `docs/benchmarks.md` |
 | 2 — Core functionality (multiple containers model, grid engine, drag-and-drop, launching, icons, persistence) | **Done** (pending final review) — see `docs/benchmarks.md` § Phase 2 |
-| 3 — Visual design (themes, customization panel, presets, animations) | Pending |
+| 3 — Visual design (themes, customization panel, presets, animations) | **In progress**: icon-only containers with size set by box height, name tooltips (done). Themes, panel, presets, animations pending |
 | 4 — Advanced desktop integration (multi-monitor, DPI, layouts, context menus, full tray, snapping, hotkeys) | Pending |
 | 5 — Reliability and optimization (crash recovery, backup, safety, accessibility, tests) | Pending |
 | 6 — Production release (installer, upgrade/uninstall tests, docs, artifacts) | Pending |
@@ -50,7 +50,7 @@ Last updated: 2026-12-26 · Branch: `phase1-poc` (Phase 2 work continues on the 
 - Tray icon uses the stock application icon (GlassGrid icon comes with Phase 3).
 
 ## Test results
-- `cargo test --workspace`: 72 passed (Phase 2). Phase 1: 14.
+- `cargo test --workspace`: 82 passed (Phase 3 slice 1). Phase 2: 72. Phase 1: 14.
 - `cargo clippy --workspace --release -- -D warnings`: clean.
 - Behaviour checks: see `docs/benchmarks.md` § Phase 1 behaviour checks.
 

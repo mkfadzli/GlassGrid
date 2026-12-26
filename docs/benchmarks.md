@@ -14,6 +14,28 @@ All numbers below were measured, not estimated. Method: `benchmarks/measure.ps1`
 | Display | 1 monitor, 2560×1440, 125 % scaling |
 | Build | `cargo build --release` (LTO, codegen-units=1, panic=abort, stripped), Rust 1.99.1 |
 
+## Phase 3 (first slice) — icon size follows box height, icon-only, tooltips, 2026-12-26
+Same machine and method as Phase 2. `phase2-8x25` fixture (8 containers × 25 items), software renderer,
+60 s idle window, `benchmarks/measure.ps1 -DataDir …`. The demo-mode run was skipped: it needs the plain
+single-instance lock, and the user's own GlassGrid was running.
+
+| Run | Startup in-process | Startup wall | Idle CPU (60 s) | Private | Working set | TCP / UDP |
+|---|---|---|---|---|---|---|
+| Cold cache, run 1 (200 rendered) | 160 ms | 279 ms | 531 ms CPU (0.055 % of all cores) | 18.8 MB | 57.9 MB | 0 / 0 |
+| Cold cache, run 2 (200 rendered, done at 750 ms) | 165 ms | 301 ms | 0 ms | 18.5 MB | 57.6 MB | 0 / 0 |
+| Warm cache (200 from cache) | 137 ms | 188 ms | 0 ms | 17.7 MB | 53.1 MB | 0 / 0 |
+
+Cold run 1's idle CPU is unexplained: its log was overwritten by the next run, and run 2 under the same
+conditions measured 0 ms. Private memory is lower than in Phase 2 (24–27 MB) because icons are now 28–36 DIP, not 48.
+
+### Behaviour checks (scratch data, synthetic mouse)
+| Check | Result |
+|---|---|
+| 446×312 box (the user's size) | 28-DIP icons, no labels; box not resized at startup |
+| Drag the bottom edge down / up | icons grow / shrink; box snaps to whole 5-row × N-column pixel cells (e.g. content 413×295 = 7×5 × 59 px) |
+| Icon requests during a live resize | none; one batch after release (served from the disk cache) |
+| Tooltip | full name after the hover delay while another window is active; "A & B.txt" shown literally; "will-delete.txt (not found)"; hidden on press |
+
 ## Phase 2 — saved layouts, items and icons (software renderer), 2026-12-26
 
 Same reference system and method. "Demo" uses `--containers=8` (no layout read or written). "Fixture" loads
