@@ -4,8 +4,9 @@ use gg_core::Rect;
 use windows::core::Result;
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1Bitmap1, ID2D1DeviceContext, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_ROUNDED_RECT,
+    ID2D1Bitmap1, ID2D1DeviceContext, D2D1_ANTIALIAS_MODE_ALIASED,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_INTERPOLATION_MODE_LINEAR,
+    D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{IDWriteTextFormat, DWRITE_MEASURING_MODE_NATURAL};
 
@@ -63,6 +64,9 @@ fn rect_f(r: Rect) -> D2D_RECT_F {
     rf(r.x as f32, r.y as f32, r.right() as f32, r.bottom() as f32)
 }
 
+/// Text in `r`, clipped to it. The clip is an axis-aligned clip around both passes, not
+/// `D2D1_DRAW_TEXT_OPTIONS_CLIP`: with the software rasterizer that option cost ~18 MB of private
+/// memory for 40 labels (measured), the axis-aligned clip nothing measurable.
 fn draw_text(
     dc: &ID2D1DeviceContext,
     s: &str,
@@ -72,6 +76,23 @@ fn draw_text(
     ink: [f32; 3],
 ) -> Result<()> {
     let wide: Vec<u16> = s.encode_utf16().collect();
+    // SAFETY: inside BeginDraw; buffers live for the calls; the clip is popped before returning.
+    unsafe {
+        dc.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_ALIASED);
+        let drawn = draw_text_passes(dc, &wide, fmt, r, alpha, ink);
+        dc.PopAxisAlignedClip();
+        drawn
+    }
+}
+
+fn draw_text_passes(
+    dc: &ID2D1DeviceContext,
+    wide: &[u16],
+    fmt: &IDWriteTextFormat,
+    r: D2D_RECT_F,
+    alpha: f32,
+    ink: [f32; 3],
+) -> Result<()> {
     // SAFETY: inside BeginDraw; buffers live for the calls.
     unsafe {
         // A faint shadow keeps light text readable over bright wallpapers (dark text needs none).
@@ -79,21 +100,21 @@ fn draw_text(
             let shadow = dc.CreateSolidColorBrush(&color(0.0, 0.0, 0.0, 0.55 * alpha), None)?;
             let o = 1.0;
             dc.DrawText(
-                &wide,
+                wide,
                 fmt,
                 &rf(r.left + o, r.top + o, r.right + o, r.bottom + o),
                 &shadow,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                D2D1_DRAW_TEXT_OPTIONS_NONE,
                 DWRITE_MEASURING_MODE_NATURAL,
             );
         }
         let fg = dc.CreateSolidColorBrush(&color(ink[0], ink[1], ink[2], 0.94 * alpha), None)?;
         dc.DrawText(
-            &wide,
+            wide,
             fmt,
             &r,
             &fg,
-            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+            D2D1_DRAW_TEXT_OPTIONS_NONE,
             DWRITE_MEASURING_MODE_NATURAL,
         );
     }
