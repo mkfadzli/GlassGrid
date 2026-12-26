@@ -50,7 +50,7 @@ Last updated: 2026-12-26 · Branch: `phase1-poc` (Phase 2 work continues on the 
 - Tray icon uses the stock application icon (GlassGrid icon comes with Phase 3).
 
 ## Test results
-- `cargo test --workspace`: 82 passed (Phase 3 slice 1). Phase 2: 72. Phase 1: 14.
+- `cargo test --workspace`: 84 passed (Phase 3 slice 1). Phase 2: 72. Phase 1: 14.
 - `cargo clippy --workspace --release -- -D warnings`: clean.
 - Behaviour checks: see `docs/benchmarks.md` § Phase 1 behaviour checks.
 
