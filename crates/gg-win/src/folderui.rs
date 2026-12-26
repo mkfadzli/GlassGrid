@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 use gg_core::{Arrow, ItemTarget, Rect, Selection};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::MapWindowPoints;
-use windows::Win32::System::Ole::DROPEFFECT_MOVE;
 use windows::Win32::System::SystemServices::{MK_CONTROL, MK_SHIFT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_A, VK_C, VK_CONTROL, VK_DELETE,
@@ -303,9 +302,10 @@ fn drag_selection_out(hwnd: HWND) {
     DRAGGING_FROM.with(|d| *d.borrow_mut() = Some((id, indices)));
     let r = shellops::drag_out(hwnd, &paths);
     DRAGGING_FROM.with(|d| *d.borrow_mut() = None);
+    // Whatever effect the target reports (Explorer's same-drive move may say NONE): the files
+    // themselves tell whether they left the box and landed on a desktop.
     match r {
-        Ok(e) if e == DROPEFFECT_MOVE => remember_dragged_to_desktop(&a, &paths),
-        Ok(_) => {}
+        Ok(_) => remember_dragged_to_desktop(&a, &paths),
         Err(e) => log::warn!("drag out of the Apps box failed: {e}"),
     }
     crate::folderbox::sync(&a, id);
@@ -330,16 +330,27 @@ pub fn remember_dragged_to_desktop(a: &App, paths: &[String]) {
     let (user, public) = crate::mover::desktops();
     let desktops: Vec<PathBuf> = [user, public].into_iter().flatten().collect();
     let names = moved_onto(paths, &desktops);
+    add_exceptions(a, &names);
+}
+
+/// Cut files may be pasted onto the desktop: the mover must not take them straight back. If
+/// they go elsewhere, the names stay exceptions until a file of that name is put back in the box.
+fn keep_cut_files_off_the_mover(a: &App, paths: &[String]) {
+    let names: Vec<String> = paths
+        .iter()
+        .filter_map(|p| Path::new(p).file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .collect();
+    add_exceptions(a, &names);
+}
+
+fn add_exceptions(a: &App, names: &[String]) {
     if names.is_empty() {
         return;
     }
     {
         let mut c = a.config.borrow_mut();
-        for n in &names {
-            if !c.move_exceptions.iter().any(|e| e.eq_ignore_ascii_case(n)) {
-                c.move_exceptions.push(n.clone());
-            }
-        }
+        c.move_exceptions = gg_core::with_exceptions(&c.move_exceptions, names);
     }
     log::info!("kept on the desktop by the user: {names:?}");
     a.mark_dirty();
@@ -398,6 +409,7 @@ fn on_right_up(hwnd: HWND, lp: LPARAM) -> bool {
     match shellops::context_menu(hwnd, to_screen(hwnd, p), &paths, key_down(VK_SHIFT.0)) {
         Ok(MenuChoice::Rename) => rename_focused(hwnd),
         Ok(MenuChoice::Delete) => delete_selected(hwnd),
+        Ok(MenuChoice::Cut) => keep_cut_files_off_the_mover(&a, &paths),
         Ok(MenuChoice::Done | MenuChoice::Nothing) => {}
         Err(e) => log::error!("shell menu failed: {e}"),
     }
@@ -445,8 +457,10 @@ fn on_key(hwnd: HWND, vk: u16) -> bool {
         v if ctrl && (v == VK_C.0 || v == VK_X.0) => {
             let paths = selected_paths(&a, id);
             if !paths.is_empty() {
-                if let Err(e) = shellops::clipboard_put(hwnd, &paths, v == VK_X.0) {
-                    notify_failure(&a, "copy to the clipboard", &e);
+                match shellops::clipboard_put(hwnd, &paths, v == VK_X.0) {
+                    Ok(()) if v == VK_X.0 => keep_cut_files_off_the_mover(&a, &paths),
+                    Ok(()) => {}
+                    Err(e) => notify_failure(&a, "copy to the clipboard", &e),
                 }
             }
         }

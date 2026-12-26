@@ -64,15 +64,20 @@ pub enum PutBack {
 pub fn put_back_plan(
     recs: &[(u64, String, String, String)],
     exists: &dyn Fn(&str) -> bool,
+    still_copy: &dyn Fn(&str, &str) -> bool,
 ) -> Vec<PutBack> {
     let mut out: Vec<PutBack> = Vec::new();
-    for (_, action, from, to) in recs {
+    for (n, (_, action, from, to)) in recs.iter().enumerate() {
+        // A copy is ours to recycle only if nothing was put at its path since, and it is unchanged.
+        let superseded = || recs[n + 1..].iter().any(|r| r.3.eq_ignore_ascii_case(to));
         let step = match action.as_str() {
             "move" if exists(to) => PutBack::Move {
                 from: to.clone(),
                 to: from.clone(),
             },
-            "copy" if exists(to) => PutBack::Recycle(to.clone()),
+            "copy" if exists(to) && !superseded() && still_copy(from, to) => {
+                PutBack::Recycle(to.clone())
+            }
             _ => continue,
         };
         if !out.contains(&step) {
@@ -119,17 +124,26 @@ fn link_info(path: &Path) -> Option<LinkInfo> {
     match ext.as_str() {
         "lnk" => {
             // SAFETY: in-proc COM on the UI (STA) thread; read-only load.
-            let target = unsafe {
+            let (target, args) = unsafe {
                 let link: IShellLinkW =
                     CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
                 link.cast::<IPersistFile>()
                     .ok()?
                     .Load(PCWSTR(wide(path).as_ptr()), STGM_READ)
                     .ok()?;
+                let mut abuf = [0u16; 1024];
+                let args = link
+                    .GetArguments(&mut abuf)
+                    .ok()
+                    .map(|()| {
+                        let n = abuf.iter().position(|&c| c == 0).unwrap_or(0);
+                        String::from_utf16_lossy(&abuf[..n])
+                    })
+                    .filter(|a| !a.is_empty());
                 let mut buf = [0u16; 1024];
                 let got = link.GetPath(&mut buf, std::ptr::null_mut(), 0).is_ok();
                 let len = buf.iter().position(|&c| c == 0).unwrap_or(0);
-                if got && len > 0 {
+                let target = if got && len > 0 {
                     Some(String::from_utf16_lossy(&buf[..len]))
                 } else {
                     link.GetIDList()
@@ -145,13 +159,15 @@ fn link_info(path: &Path) -> Option<LinkInfo> {
                             Some(_) => format!("shell:AppsFolder{}", &n[APPS_FOLDER_CLSID.len()..]),
                             None => n,
                         })
-                }
+                };
+                (target, args)
             };
             Some(LinkInfo {
                 ext,
                 target,
                 url: None,
                 has_app_id: false,
+                args,
             })
         }
         "url" => {
@@ -164,6 +180,7 @@ fn link_info(path: &Path) -> Option<LinkInfo> {
                 target: None,
                 url,
                 has_app_id: false,
+                args: None,
             })
         }
         _ => Some(LinkInfo {
@@ -171,16 +188,22 @@ fn link_info(path: &Path) -> Option<LinkInfo> {
             target: None,
             url: None,
             has_app_id: false,
+            args: None,
         }),
     }
 }
 
 /// What the shortcut points at, for comparing two shortcuts.
 fn identity(i: &LinkInfo) -> String {
-    i.target
+    let what = i
+        .target
         .clone()
         .or_else(|| i.url.clone())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    match i.args.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
+        Some(a) => format!("{what}\u{1}{a}"),
+        None => what,
+    }
 }
 
 /// Its program exists on this PC (shortcuts synced from elsewhere may point at nothing).
@@ -389,12 +412,22 @@ fn retry(path: &Path) -> Step {
     }
 }
 
+/// A copy still has its original's last-write time (CopyFileW keeps it): it is still our copy.
+fn same_write_time(original: &str, copy: &str) -> bool {
+    let t = |p: &str| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    matches!((t(original), t(copy)), (Some(a), Some(b)) if a == b)
+}
+
 /// "Put app shortcuts back on the desktop": undo every recorded move that can be undone, then
 /// turn automatic moving off. Returns how many files were put back or removed.
 pub fn put_back(a: &App) -> usize {
     a.config.borrow_mut().prefs.auto_move = false;
     a.mark_dirty();
-    let plan = put_back_plan(&crate::moves::read_all(), &|p| Path::new(p).exists());
+    let plan = put_back_plan(
+        &crate::moves::read_all(),
+        &|p| Path::new(p).exists(),
+        &same_write_time,
+    );
     let mut done = 0;
     for step in plan {
         let r = match &step {
@@ -426,6 +459,22 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     #[test]
+    fn shortcuts_to_one_program_with_different_arguments_are_different() {
+        let link = |args: Option<&str>| LinkInfo {
+            ext: "lnk".into(),
+            target: Some(r"C:\Chrome\chrome.exe".into()),
+            url: None,
+            has_app_id: false,
+            args: args.map(Into::into),
+        };
+        assert_ne!(
+            identity(&link(Some("--profile-directory=\"Profile 2\""))),
+            identity(&link(None))
+        );
+        assert_eq!(identity(&link(None)), identity(&link(Some(""))));
+    }
+
+    #[test]
     fn settled_only_after_two_quiet_seconds() {
         let now = SystemTime::now();
         assert!(!settled(now - Duration::from_millis(1500), now));
@@ -440,6 +489,27 @@ mod tests {
     }
 
     #[test]
+    fn put_back_never_recycles_a_file_that_replaced_the_copy() {
+        // A Public copy, later superseded by the user's own same-target desktop shortcut.
+        let recs = [
+            rec("copy", r"C:\Public\Zoom.lnk", r"C:\Apps\Zoom.lnk"),
+            rec("replace", r"C:\Desk\Zoom.lnk", r"C:\Apps\zoom.lnk"),
+            rec("move", r"C:\Desk\Zoom.lnk", r"C:\Apps\zoom.lnk"),
+        ];
+        let plan = put_back_plan(&recs, &|_| true, &|_, _| true);
+        assert_eq!(
+            plan,
+            vec![PutBack::Move {
+                from: r"C:\Apps\zoom.lnk".into(),
+                to: r"C:\Desk\Zoom.lnk".into()
+            }]
+        );
+        // The copy was deleted and the user dropped a different Zoom.lnk in: not ours any more.
+        let recs = [rec("copy", r"C:\Public\Zoom.lnk", r"C:\Apps\Zoom.lnk")];
+        assert!(put_back_plan(&recs, &|_| true, &|_, _| false).is_empty());
+    }
+
+    #[test]
     fn put_back_moves_back_moves_and_recycles_copies() {
         let recs = [
             rec("migrate", r"C:\Old\x.lnk", r"C:\Apps\x.lnk"),
@@ -449,7 +519,7 @@ mod tests {
             rec("replace", r"C:\Desk\Jan.lnk", r"C:\Apps\Jan.lnk"),
         ];
         let exists = |p: &str| !p.contains("Gone");
-        let plan = put_back_plan(&recs, &exists);
+        let plan = put_back_plan(&recs, &exists, &|_, _| true);
         assert_eq!(
             plan,
             vec![

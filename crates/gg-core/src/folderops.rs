@@ -46,12 +46,11 @@ pub fn groups_showing(cfg: &Config, path: &str) -> Vec<String> {
         .collect()
 }
 
-/// Group-box items (id, path) whose file sits directly in `dir`: they dim when it goes away.
+/// Items of every box (id, path) whose file sits directly in `dir`: they dim when it goes away.
 pub fn links_into(cfg: &Config, dir: &str) -> Vec<(u64, String)> {
     let dir = dir.trim_end_matches(['\\', '/']);
     cfg.containers
         .iter()
-        .filter(|c| c.kind == ContainerKind::Refs)
         .flat_map(|c| c.items.iter())
         .filter_map(|i| match &i.target {
             crate::ItemTarget::Path(p) => {
@@ -61,6 +60,16 @@ pub fn links_into(cfg: &Config, dir: &str) -> Vec<(u64, String)> {
             crate::ItemTarget::Shell(_) => None,
         })
         .collect()
+}
+
+/// `existing` plus each of `names` it lacks, compared case-insensitively (a new list).
+pub fn with_exceptions(existing: &[String], names: &[String]) -> Vec<String> {
+    names.iter().fold(existing.to_vec(), |mut out, n| {
+        if !out.iter().any(|e| e.eq_ignore_ascii_case(n)) {
+            out.push(n.clone());
+        }
+        out
+    })
 }
 
 /// The folders shown by folder boxes, in layout order, each once (case-insensitive).
@@ -175,7 +184,7 @@ mod tests {
     }
 
     #[test]
-    fn links_into_lists_group_items_inside_the_folder() {
+    fn links_into_lists_every_item_inside_the_folder() {
         let mut cfg = Config::default();
         cfg.containers
             .push(group("Apps", ContainerKind::Folder, &[r"C:\A\Jan.lnk"]));
@@ -188,7 +197,25 @@ mod tests {
             .into_iter()
             .map(|(_, p)| p)
             .collect();
-        assert_eq!(got, vec![r"c:\a\JAN.lnk".to_string()]);
+        // The folder box's own items too: they dim when the folder is renamed or deleted.
+        assert_eq!(
+            got,
+            vec![r"C:\A\Jan.lnk".to_string(), r"c:\a\JAN.lnk".to_string()]
+        );
+    }
+
+    #[test]
+    fn exceptions_gain_new_names_once_case_insensitive() {
+        let had = vec!["Zoom.lnk".to_string()];
+        let names = [
+            "zoom.lnk".to_string(),
+            "Jan.lnk".to_string(),
+            "jan.LNK".to_string(),
+        ];
+        assert_eq!(
+            with_exceptions(&had, &names),
+            vec!["Zoom.lnk".to_string(), "Jan.lnk".to_string()]
+        );
     }
 
     #[test]

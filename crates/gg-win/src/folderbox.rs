@@ -8,13 +8,13 @@ use std::path::{Path, PathBuf};
 
 use gg_core::{Config, ContainerCfg, ContainerKind, ItemTarget, Rect, APPS_ICON_DIP};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HWND, LPARAM, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM};
 use windows::Win32::Storage::FileSystem::{
     FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification,
     MoveFileExW, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, FILE_NOTIFY_CHANGE_FILE_NAME,
     FILE_NOTIFY_CHANGE_LAST_WRITE, MOVEFILE_COPY_ALLOWED,
 };
-use windows::Win32::System::Threading::{WaitForSingleObject, INFINITE};
+use windows::Win32::System::Threading::WaitForSingleObject;
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 use crate::app::App;
@@ -24,6 +24,9 @@ use crate::container::{self, ContainerSpec};
 pub const WM_APP_FOLDER_CHANGED: u32 = WM_APP + 6;
 const QUIET_MS: u32 = 250;
 const RETRY_MS: u64 = 3000;
+/// How often a quiet watch checks that its folder is still there: renaming or recycling the
+/// folder itself changes nothing inside it, so no notification would ever come.
+const STILL_THERE_MS: u32 = 2000;
 const NEW_COLS: u32 = 8;
 const NEW_ROWS: u32 = 5;
 const GAP_DIP: i32 = 12;
@@ -371,7 +374,16 @@ fn watch_until_gone(main: isize, dir: &Path, msg: u32) {
     post(main, msg); // the folder may have changed while unwatched
                      // SAFETY: `h` is a valid change-notification handle until FindCloseChangeNotification.
     unsafe {
-        while WaitForSingleObject(h, INFINITE) == WAIT_OBJECT_0 {
+        loop {
+            match WaitForSingleObject(h, STILL_THERE_MS) {
+                WAIT_OBJECT_0 => {}
+                WAIT_TIMEOUT if dir.is_dir() => continue,
+                WAIT_TIMEOUT => {
+                    post(main, msg); // gone: the box dims its items; the caller re-watches
+                    break;
+                }
+                _ => break,
+            }
             // Coalesce a burst: wait until the folder has been quiet for QUIET_MS.
             loop {
                 if FindNextChangeNotification(h).is_err() {
@@ -476,6 +488,29 @@ mod tests {
             vec![r"D:\New\Jan.lnk", r"C:\Else\x.lnk", r"D:\New\Git.lnk"]
         );
         assert_eq!(n, 2);
+    }
+
+    #[test]
+    fn the_watcher_notices_its_folder_renamed_away() {
+        // Renaming (or recycling) the folder changes nothing inside it: no notification comes.
+        let base = std::env::temp_dir().join(format!("gg-watch-{}", std::process::id()));
+        let (dir, moved) = (base.join("Apps"), base.join("Apps-renamed"));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let watched = dir.clone();
+        std::thread::spawn(move || {
+            watch_until_gone(0, &watched, 0);
+            let _ = tx.send(());
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        std::fs::rename(&dir, &moved).unwrap();
+        let back = rx.recv_timeout(std::time::Duration::from_secs(10));
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(
+            back.is_ok(),
+            "the watcher kept waiting on a folder that is gone"
+        );
     }
 
     #[test]

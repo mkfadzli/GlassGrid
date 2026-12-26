@@ -11,6 +11,8 @@ pub struct LinkInfo {
     pub url: Option<String>,
     /// `.lnk`: carries an AppUserModelID (packaged/Store app).
     pub has_app_id: bool,
+    /// `.lnk`: the command-line arguments (two shortcuts to one program can differ here).
+    pub args: Option<String>,
 }
 
 const PROGRAM_EXTS: [&str; 6] = ["exe", "com", "bat", "cmd", "msc", "cpl"];
@@ -94,6 +96,7 @@ mod tests {
             target: target.map(Into::into),
             url: None,
             has_app_id: app_id,
+            args: None,
         }
     }
     fn url(u: &str) -> LinkInfo {
@@ -102,6 +105,7 @@ mod tests {
             target: None,
             url: Some(u.into()),
             has_app_id: false,
+            args: None,
         }
     }
 
@@ -159,6 +163,7 @@ mod tests {
             target: None,
             url: None,
             has_app_id: false,
+            args: None,
         };
         assert!(is_app_shortcut(&co));
         let txt = LinkInfo {
@@ -166,6 +171,7 @@ mod tests {
             target: Some(r"C:\a.exe".into()),
             url: None,
             has_app_id: false,
+            args: None,
         };
         assert!(!is_app_shortcut(&txt));
     }

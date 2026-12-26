@@ -21,7 +21,8 @@ pub use config::{
 };
 pub use fit::{wallpaper_dest, WallpaperFit};
 pub use folderops::{
-    apps_folder, box_folders, file_drop_effect, groups_showing, links_into, renamed_path, FileDrop,
+    apps_folder, box_folders, file_drop_effect, groups_showing, links_into, renamed_path,
+    with_exceptions, FileDrop,
 };
 pub use geom::{
     cell_for_icon, cell_px, clamp_to_work_areas, columns_for, grid_dims, icon_for_height,

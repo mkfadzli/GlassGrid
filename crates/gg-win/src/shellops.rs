@@ -229,6 +229,8 @@ pub enum MenuChoice {
     Done,
     Rename,
     Delete,
+    /// The shell's Cut: the files may be pasted onto the desktop next.
+    Cut,
 }
 
 /// The real Windows context menu for the files at screen point `pt`, owned by `owner`.
@@ -300,7 +302,11 @@ pub fn context_menu(
             ..Default::default()
         };
         cm.InvokeCommand(&info as *const _ as *const CMINVOKECOMMANDINFO)?;
-        Ok(MenuChoice::Done)
+        Ok(if verb == "cut" {
+            MenuChoice::Cut
+        } else {
+            MenuChoice::Done
+        })
     }
 }
 
