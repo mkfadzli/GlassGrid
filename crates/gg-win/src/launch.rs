@@ -112,7 +112,7 @@ pub fn can_runas(t: &ItemTarget) -> bool {
 }
 
 /// Resolve a shortcut's target path without touching the shortcut (read-only load).
-fn link_target(lnk: &str) -> Option<String> {
+pub fn link_target(lnk: &str) -> Option<String> {
     // SAFETY: in-proc COM object on the UI (STA) thread; buffers sized for MAX_PATH-long paths.
     unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;

@@ -4,8 +4,8 @@ use std::cell::Cell;
 use gg_core::{clamp_scroll, ItemTarget};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::MapWindowPoints;
+use windows::Win32::System::SystemServices::{MK_CONTROL, MK_LBUTTON};
 use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
-use windows::Win32::System::SystemServices::MK_CONTROL;
 
 use crate::app::{app, App};
 use crate::{container, drag, items, launch, menu, tray};
@@ -60,9 +60,10 @@ fn set_hover(hwnd: HWND, idx: Option<usize>) {
     }
 }
 
-pub fn on_mouse_move(hwnd: HWND, lp: LPARAM) {
+pub fn on_mouse_move(hwnd: HWND, wp: WPARAM, lp: LPARAM) {
     let p = client_pt(lp);
-    drag::on_move(to_screen(hwnd, p));
+    let left_down = wp.0 as u32 & MK_LBUTTON.0 != 0;
+    drag::on_move(to_screen(hwnd, p), left_down);
     if drag::is_active() {
         set_hover(hwnd, None);
         return;
@@ -86,8 +87,9 @@ pub fn on_mouse_leave(hwnd: HWND) {
 
 pub fn on_left_down(hwnd: HWND, lp: LPARAM) {
     let p = client_pt(lp);
-    if let Some((_, i)) = item_at(hwnd, p) {
-        drag::begin(hwnd, i, to_screen(hwnd, p));
+    match item_at(hwnd, p) {
+        Some((_, i)) => drag::begin(hwnd, i, to_screen(hwnd, p)),
+        None => drag::cancel(),
     }
 }
 
@@ -158,6 +160,7 @@ pub fn on_right_up(hwnd: HWND, lp: LPARAM) -> bool {
         }
         Ok(menu::CMD_REMOVE) => {
             items::remove(&a, id, i);
+            menu::restore_foreground();
             set_hover(hwnd, None);
             container::render_now(hwnd);
         }

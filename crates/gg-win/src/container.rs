@@ -828,7 +828,7 @@ extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
             }
             WM_NCRBUTTONDOWN | WM_RBUTTONDOWN | WM_CONTEXTMENU => LRESULT(0),
             WM_MOUSEMOVE => {
-                crate::interact::on_mouse_move(hwnd, lp);
+                crate::interact::on_mouse_move(hwnd, wp, lp);
                 LRESULT(0)
             }
             windows::Win32::UI::Controls::WM_MOUSELEAVE => {

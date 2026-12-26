@@ -20,7 +20,7 @@ Last updated: 2026-12-26 · Branch: `phase1-poc` (Phase 2 work continues on the 
 - Items: shell icons on a background thread with a disk cache, two-line labels, dimmed when the target is missing.
 - Double-click opens (the launched app comes to the front); item menu: Open, Run as administrator, Open file location, Properties, Remove from container.
 - Drag items to reorder, or to another container (move; Ctrl = copy); wheel scrolling.
-- Tests: `cargo test --workspace`: 67 passed (gg-core 65, gg-win 2).
+- Tests: `cargo test --workspace`: 72 passed (gg-core 67, gg-win 5).
 
 ## Deferred from Phase 2 (planned for later phases)
 - Undo; managed storage; dragging items out of a container to Explorer; the Shift+right-click native shell menu; keyboard navigation; per-item custom icons and labels in the UI; multi-monitor/DPI re-layout.
@@ -40,7 +40,7 @@ Last updated: 2026-12-26 · Branch: `phase1-poc` (Phase 2 work continues on the 
 
 ## Known issues
 - Working set with 200 icons is 57–64 MB (shared shell DLL pages); private memory 24–27 MB, within the 50 MB target.
-- No visible scroll indicator in long containers (wheel only).
+- No visible scroll indicator in long containers (wheel only). Wheel scrolling needs Windows' default "Scroll inactive windows when I hover over them" setting (GlassGrid never takes focus).
 - A layout rect written with fractional numbers (e.g. `380.0`) is treated as invalid and the container is dropped (a backup is kept).
 - With `--renderer=gpu`, private memory is ≈ 62 MB (GPU driver baseline). Default software renderer: 11.8 MB.
 - Win+D in standard mode: containers reappear ≈ 95 ms after the keypress (brief flicker).
@@ -50,7 +50,7 @@ Last updated: 2026-12-26 · Branch: `phase1-poc` (Phase 2 work continues on the 
 - Tray icon uses the stock application icon (GlassGrid icon comes with Phase 3).
 
 ## Test results
-- `cargo test --workspace`: 67 passed (Phase 2). Phase 1: 14.
+- `cargo test --workspace`: 72 passed (Phase 2). Phase 1: 14.
 - `cargo clippy --workspace --release -- -D warnings`: clean.
 - Behaviour checks: see `docs/benchmarks.md` § Phase 1 behaviour checks.
 

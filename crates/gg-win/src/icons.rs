@@ -228,6 +228,25 @@ fn worker(rx: Receiver<Request>, out: Arc<Mutex<Vec<IconResult>>>, main: isize, 
     unsafe { CoUninitialize() };
 }
 
+/// Missing: the path is gone, or it is a shortcut whose (file-system) target is gone.
+/// Shortcuts with no file-system target (e.g. to a Control Panel item) are never "missing".
+fn target_missing(
+    t: &ItemTarget,
+    exists: &dyn Fn(&str) -> bool,
+    link_target: &dyn Fn(&str) -> Option<String>,
+) -> bool {
+    let ItemTarget::Path(p) = t else {
+        return false;
+    };
+    if !exists(p) {
+        return true;
+    }
+    let is_lnk = std::path::Path::new(p)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+    is_lnk && link_target(p).is_some_and(|tg| !tg.is_empty() && !exists(&tg))
+}
+
 /// (mtime secs, size) for a path, or `None` if it is gone.
 fn stat(t: &ItemTarget) -> Option<(u64, u64)> {
     match t {
@@ -259,6 +278,12 @@ fn produce(req: &Request, cache: &std::path::Path) -> (IconResult, bool) {
         res.missing = true;
         return (res, false);
     };
+    // The shortcut file exists, but what it points at may not: still show its icon, dimmed.
+    res.missing = target_missing(
+        &req.target,
+        &|p| std::path::Path::new(p).exists(),
+        &crate::launch::link_target,
+    );
     let item = shell_item(req.target.value());
     res.name = item.as_ref().and_then(display_name);
     let file = cache.join(format!(
@@ -271,7 +296,7 @@ fn produce(req: &Request, cache: &std::path::Path) -> (IconResult, bool) {
     }
     let Some(item) = item else {
         // A shell target that no longer resolves (uninstalled app) counts as missing.
-        res.missing = matches!(req.target, ItemTarget::Shell(_));
+        res.missing |= matches!(req.target, ItemTarget::Shell(_));
         return (res, false);
     };
     match render_icon(&item, px) {
@@ -365,7 +390,37 @@ fn fix_alpha(px: &mut [u8]) {
 
 #[cfg(test)]
 mod tests {
-    use super::fix_alpha;
+    use super::{fix_alpha, target_missing};
+    use gg_core::ItemTarget;
+
+    fn path(p: &str) -> ItemTarget {
+        ItemTarget::Path(p.into())
+    }
+
+    #[test]
+    fn missing_file_and_dead_shortcut_targets_are_missing() {
+        let exists = |p: &str| {
+            matches!(
+                p,
+                r"C:\d\app.lnk" | r"C:\d\ok.lnk" | r"C:\d\cp.lnk" | r"C:\bin\ok.exe"
+            )
+        };
+        let link = |p: &str| match p {
+            r"C:\d\app.lnk" => Some(r"C:\gone\app.exe".to_string()),
+            r"C:\d\ok.lnk" => Some(r"C:\bin\ok.exe".to_string()),
+            r"C:\d\cp.lnk" => Some(String::new()), // no file-system target
+            _ => None,
+        };
+        assert!(target_missing(&path(r"C:\d\deleted.txt"), &exists, &link));
+        assert!(target_missing(&path(r"C:\d\app.lnk"), &exists, &link));
+        assert!(!target_missing(&path(r"C:\d\ok.lnk"), &exists, &link));
+        assert!(!target_missing(&path(r"C:\d\cp.lnk"), &exists, &link));
+        assert!(!target_missing(
+            &ItemTarget::Shell("shell:AppsFolder\\X!App".into()),
+            &exists,
+            &link
+        ));
+    }
 
     #[test]
     fn opaque_when_no_alpha_and_clamped_otherwise() {

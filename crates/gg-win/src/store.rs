@@ -73,6 +73,9 @@ pub struct Startup {
     pub save_now: bool,
 }
 
+const UNREADABLE_RETRIES: u32 = 3;
+const UNREADABLE_RETRY_MS: u64 = 250;
+
 pub fn load_startup(p: &Paths, min_size: (i32, i32)) -> Startup {
     let now = now_secs();
     if let Some(dir) = p.config.parent() {
@@ -85,7 +88,15 @@ pub fn load_startup(p: &Paths, min_size: (i32, i32)) -> Startup {
         Ok(None) => {}
         Err(e) => log::warn!("layout backup failed: {e}"),
     }
-    let loaded = gg_core::load(&p.config, &p.backups, min_size, now);
+    // A file briefly locked at logon (antivirus, sync tools) is retried before giving up.
+    let mut loaded = gg_core::load(&p.config, &p.backups, min_size, now);
+    for _ in 0..UNREADABLE_RETRIES {
+        if !matches!(loaded, Loaded::Unreadable(_)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(UNREADABLE_RETRY_MS));
+        loaded = gg_core::load(&p.config, &p.backups, min_size, now);
+    }
     let log_warnings = |w: &[String]| w.iter().for_each(|x| log::warn!("layout: {x}"));
     match loaded {
         Loaded::Fresh => {
@@ -129,6 +140,22 @@ pub fn load_startup(p: &Paths, min_size: (i32, i32)) -> Startup {
                         .into(),
                 ),
                 save_now: true,
+            }
+        }
+        Loaded::Unreadable(e) => {
+            log::error!(
+                "layout {} unreadable ({e}); running read-only",
+                p.config.display()
+            );
+            Startup {
+                config: None,
+                persist: Persist::ReadOnly,
+                notice: Some(
+                    "Your saved layout couldn't be read right now. It is left untouched; restart \
+                     GlassGrid to try again. Changes made now won't be saved."
+                        .into(),
+                ),
+                save_now: false,
             }
         }
         Loaded::FutureVersion(v) => {

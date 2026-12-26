@@ -59,7 +59,11 @@ Notes:
 | Layout persistence: create, rename, delete, relaunch | ✅ | saved layout + relaunch |
 | Damaged layout | ✅ kept as `config.corrupt-<t>.json`, newest backup used and saved again at once | file listing + log |
 | Layout from a newer version | ✅ app runs read-only; file hash unchanged | `Get-FileHash` before/after |
-| Not verified automatically | UAC prompt for Run as administrator (secure desktop); Ctrl+drag copy (needs a synthetic Ctrl key) | — |
+| Run as administrator (UAC prompt, elevated launch); Ctrl+drag copy | ✅ | verified by hand by the user |
+| Shortcut whose target was deleted | ✅ drawn dimmed (the shortcut's own icon, faded) | screenshot |
+| Press on an item, release outside our windows, hover back | ✅ no phantom drag; layout unchanged | synthetic mouse + saved layout |
+| Dismissing a menu | ✅ foreground returns to the previous window | `GetForegroundWindow` |
+| Layout file present but unreadable (locked) | ✅ not renamed or replaced; read-only run with a notice | unit test `load_unreadable_is_not_treated_as_damaged` |
 
 ## Phase 1 final — default configuration (software renderer), 2026-12-26
 

@@ -90,13 +90,19 @@ pub enum Loaded {
     },
     /// Written by a newer version; left untouched.
     FutureVersion(u32),
+    /// The file exists but could not be read, or a damaged file could not be set aside. It is
+    /// not damaged as far as we know: callers must not overwrite it (run read-only).
+    Unreadable(String),
 }
 
 pub fn load(config: &Path, backups: &Path, min_size: (i32, i32), now: u64) -> Loaded {
     let text = match fs::read_to_string(config) {
         Ok(t) => t,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Loaded::Fresh,
-        Err(_) => String::new(), // unreadable (e.g. not UTF-8) → treated as damaged below
+        // Not UTF-8: the content is damaged.
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => String::new(),
+        // Locked, permissions, I/O: says nothing about the content. Never replace it.
+        Err(e) => return Loaded::Unreadable(e.to_string()),
     };
     match parse_config(&text, min_size) {
         Ok((c, w)) => return Loaded::Ok(c, w),
@@ -104,9 +110,10 @@ pub fn load(config: &Path, backups: &Path, min_size: (i32, i32), now: u64) -> Lo
         Err(ConfigError::Parse(_)) => {}
     }
     let kept = config.with_file_name(format!("config.corrupt-{now}.json"));
-    // If even the rename fails, we still must not overwrite it later: callers save to `config`,
-    // so a failed rename leaves the damaged file in place to be replaced. Log-worthy, not fatal.
-    let _ = fs::rename(config, &kept);
+    // A damaged file that cannot be set aside would be overwritten by the next save: refuse.
+    if let Err(e) = fs::rename(config, &kept) {
+        return Loaded::Unreadable(format!("damaged, and could not be set aside: {e}"));
+    }
     for (_, p) in list_backups(backups) {
         if let Ok(t) = fs::read_to_string(&p) {
             if let Ok((c, w)) = parse_config(&t, min_size) {
@@ -270,6 +277,31 @@ mod tests {
     fn load_corrupt_without_backup_is_fresh_and_keeps_copy() {
         let t = Tmp::new("corrupt");
         fs::write(t.cfg(), "x").unwrap();
+        assert!(matches!(load(&t.cfg(), &t.bk(), MIN, NOW), Loaded::Fresh));
+        assert!(t.0.join(format!("config.corrupt-{NOW}.json")).exists());
+    }
+    #[test]
+    fn load_unreadable_is_not_treated_as_damaged() {
+        // A read error that is not corruption (locked by a scanner, permissions): the file must
+        // not be renamed or replaced by an older backup.
+        let t = Tmp::new("unreadable");
+        fs::write(
+            t.bk().join(format!("config-{}.json", NOW - 100)),
+            to_json(&Config::default()),
+        )
+        .unwrap();
+        fs::create_dir(t.cfg()).unwrap(); // reading a directory fails with an I/O error
+        assert!(matches!(
+            load(&t.cfg(), &t.bk(), MIN, NOW),
+            Loaded::Unreadable(_)
+        ));
+        assert!(t.cfg().is_dir());
+        assert!(!t.0.join(format!("config.corrupt-{NOW}.json")).exists());
+    }
+    #[test]
+    fn load_non_utf8_is_damaged() {
+        let t = Tmp::new("nonutf8");
+        fs::write(t.cfg(), [0xff, 0xfe, 0x00, 0x7b]).unwrap();
         assert!(matches!(load(&t.cfg(), &t.bk(), MIN, NOW), Loaded::Fresh));
         assert!(t.0.join(format!("config.corrupt-{NOW}.json")).exists());
     }

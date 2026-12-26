@@ -35,7 +35,9 @@ fn container_at(a: &App, pt: POINT) -> Option<HWND> {
 }
 
 /// Left button pressed on item `index` (screen point). Nothing happens until it moves far enough.
+/// A drag still pending from an earlier press (its release went elsewhere) is cancelled first.
 pub fn begin(hwnd: HWND, index: usize, start: POINT) {
+    cancel();
     DRAG.with(|d| {
         *d.borrow_mut() = Some(Drag {
             src: hwnd,
@@ -51,13 +53,18 @@ pub fn is_active() -> bool {
     DRAG.with(|d| d.borrow().as_ref().is_some_and(|g| g.active))
 }
 
-pub fn on_move(pt: POINT) {
+fn escape_down() -> bool {
     // SAFETY: plain key-state query (Esc cancels, as in Explorer).
-    if is_active() && unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) } as u16 & 0x8000 != 0 {
+    unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) as u16 & 0x8000 != 0 }
+}
+
+/// Mouse moved to `pt`; `left_down` is the button state carried by the message (MK_LBUTTON).
+pub fn on_move(pt: POINT, left_down: bool) {
+    // Button already up (released outside our windows), or Esc: the drag is over.
+    if !left_down || (is_active() && escape_down()) {
         cancel();
         return;
     }
-    let Some(a) = app() else { return };
     let (src, start_now, old, new) = {
         let mut slot = DRAG.with(|d| d.borrow_mut().take());
         let Some(g) = slot.as_mut() else { return };
@@ -73,7 +80,7 @@ pub fn on_move(pt: POINT) {
             start_now = true;
         }
         let old = g.over;
-        let new = container_at(&a, pt);
+        let new = app().and_then(|a| container_at(&a, pt));
         g.over = new;
         let src = g.src;
         DRAG.with(|d| *d.borrow_mut() = slot);
@@ -81,7 +88,7 @@ pub fn on_move(pt: POINT) {
     };
     // Win32 calls below may send messages back to us: no borrow is held here.
     if start_now {
-        // SAFETY: our own window; released in finish/cancel.
+        // SAFETY: our own window (or none in tests); released in finish/cancel.
         unsafe { SetCapture(src) };
     }
     if old != new {
@@ -136,5 +143,38 @@ pub fn cancel() {
     if g.active {
         // SAFETY: releasing our own capture.
         let _ = unsafe { ReleaseCapture() };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pending() -> bool {
+        DRAG.with(|d| d.borrow().is_some())
+    }
+
+    #[test]
+    fn move_with_button_up_drops_a_pending_drag() {
+        // The release happened outside our windows (no WM_LBUTTONUP): the next move over a
+        // container must not revive the drag.
+        begin(HWND::default(), 0, POINT { x: 0, y: 0 });
+        on_move(POINT { x: 200, y: 200 }, false);
+        assert!(!pending());
+    }
+
+    #[test]
+    fn new_press_cancels_the_previous_drag() {
+        begin(HWND::default(), 3, POINT { x: 0, y: 0 });
+        on_move(POINT { x: 200, y: 200 }, true); // becomes active (threshold passed)
+        assert!(is_active());
+        begin(HWND::default(), 1, POINT { x: 5, y: 5 });
+        assert!(
+            !is_active(),
+            "the old active drag (and its capture) must be cancelled"
+        );
+        assert_eq!(DRAG.with(|d| d.borrow().as_ref().map(|g| g.index)), Some(1));
+        cancel();
+        assert!(!pending());
     }
 }

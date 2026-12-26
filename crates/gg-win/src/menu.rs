@@ -1,11 +1,29 @@
 //! Popup menus for containers and items.
+use std::cell::Cell;
+
 use windows::core::{Result, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, PostMessageW, SetForegroundWindow, TrackPopupMenu,
-    MENU_ITEM_FLAGS, MF_GRAYED, MF_SEPARATOR, MF_STRING, TPM_NONOTIFY, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, WM_NULL,
+    AppendMenuW, CreatePopupMenu, DestroyMenu, GetForegroundWindow, IsWindow, PostMessageW,
+    SetForegroundWindow, TrackPopupMenu, MENU_ITEM_FLAGS, MF_GRAYED, MF_SEPARATOR, MF_STRING,
+    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_NULL,
 };
+
+thread_local! {
+    static PREVIOUS_FG: Cell<isize> = const { Cell::new(0) };
+}
+
+/// Give the foreground back to the window that had it before the last menu (if it still
+/// exists). Used when a menu is dismissed or its command opens no window of its own.
+pub fn restore_foreground() {
+    let prev = HWND(PREVIOUS_FG.with(|p| p.replace(0)) as *mut _);
+    // SAFETY: plain window queries; we are the foreground process right now, so this is allowed.
+    unsafe {
+        if !prev.is_invalid() && IsWindow(Some(prev)).as_bool() {
+            let _ = SetForegroundWindow(prev);
+        }
+    }
+}
 
 /// A menu line: `Some((id, text, enabled))`, or `None` for a separator.
 pub type Entry<'a> = Option<(u32, &'a str, bool)>;
@@ -30,7 +48,9 @@ pub fn popup(owner: HWND, pt: POINT, entries: &[Entry]) -> Result<u32> {
                     }
                 }
             }
-            // Required so the menu closes when the user clicks elsewhere (documented TrackPopupMenu caveat).
+            // Required so the menu closes when the user clicks elsewhere (documented TrackPopupMenu
+            // caveat). Remember who had the foreground so it can be handed back.
+            PREVIOUS_FG.with(|p| p.set(GetForegroundWindow().0 as isize));
             let _ = SetForegroundWindow(owner);
             let cmd = TrackPopupMenu(
                 m,
@@ -42,6 +62,9 @@ pub fn popup(owner: HWND, pt: POINT, entries: &[Entry]) -> Result<u32> {
                 None,
             );
             let _ = PostMessageW(Some(owner), WM_NULL, WPARAM(0), LPARAM(0));
+            if cmd.0 == 0 {
+                restore_foreground();
+            }
             Ok(cmd.0 as u32)
         })();
         let _ = DestroyMenu(m);
