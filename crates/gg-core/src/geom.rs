@@ -113,9 +113,78 @@ pub fn clamp_to_work_areas(r: Rect, areas: &[Rect], grab_h: i32) -> Rect {
     Rect::new(x, y, w, h)
 }
 
+/// Icon-only containers: the box height decides the icon size so that this many rows fit.
+pub const AUTO_ROWS: u32 = 5;
+pub const ICON_MIN_DIP: u32 = 24;
+pub const ICON_MAX_DIP: u32 = 128;
+/// Icon sizes come in steps of this many DIP (fewer distinct renders; no 1-px jitter).
+pub const ICON_STEP_DIP: u32 = 4;
+/// A cell is the icon plus a gap of 30 % of the icon.
+const CELL_PER_ICON: f32 = 1.3;
+
+/// Edge of one square cell (DIP) for an icon size.
+pub fn cell_for_icon(icon_dip: u32) -> f32 {
+    icon_dip as f32 * CELL_PER_ICON
+}
+
+/// Icon size (DIP) for a content-area height (DIP): 5 rows fit, rounded to a multiple of
+/// `ICON_STEP_DIP`, clamped to `ICON_MIN_DIP..=ICON_MAX_DIP`.
+pub fn icon_for_height(content_h_dip: f32) -> u32 {
+    let raw = content_h_dip.max(0.0) / AUTO_ROWS as f32 / CELL_PER_ICON;
+    let step = ICON_STEP_DIP as f32;
+    let rounded = ((raw / step).round() * step) as u32;
+    rounded.clamp(ICON_MIN_DIP, ICON_MAX_DIP)
+}
+
+/// Whole columns of cells that fit in a content width (DIP); at least 1.
+pub fn columns_for(content_w_dip: f32, icon_dip: u32) -> u32 {
+    ((content_w_dip.max(0.0) / cell_for_icon(icon_dip)).floor() as u32).max(1)
+}
+
+/// Snap a content area (DIP) so it holds exactly 5 rows at its icon size and a whole number
+/// of columns (nearest, at least 1).
+pub fn snap_auto_size(content_w_dip: f32, content_h_dip: f32) -> (f32, f32) {
+    let cell = cell_for_icon(icon_for_height(content_h_dip));
+    let cols = (content_w_dip.max(0.0) / cell).round().max(1.0);
+    (cols * cell, AUTO_ROWS as f32 * cell)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn icon_for_todays_box_is_28() {
+        assert_eq!(icon_for_height(181.6), 28);
+    }
+    #[test]
+    fn icon_rounds_to_multiple_of_4() {
+        assert_eq!(icon_for_height(300.0), 48); // 46.15 → 48
+    }
+    #[test]
+    fn icon_clamps() {
+        assert_eq!(icon_for_height(50.0), 24);
+        assert_eq!(icon_for_height(5000.0), 128);
+    }
+    #[test]
+    fn columns_for_todays_box() {
+        assert_eq!(columns_for(320.8, 28), 8);
+        assert_eq!(columns_for(10.0, 28), 1);
+    }
+    #[test]
+    fn snap_auto_size_tidies_both_axes() {
+        let (w, h) = snap_auto_size(330.0, 181.6);
+        assert!((h - 182.0).abs() < 0.01, "{h}"); // 5 × 36.4
+        assert!((w - 327.6).abs() < 0.01, "{w}"); // 9 × 36.4
+    }
+    #[test]
+    fn snap_auto_size_minimum_is_one_column_five_rows_of_24() {
+        let (w, h) = snap_auto_size(1.0, 1.0);
+        assert!(
+            (w - 31.2).abs() < 0.01 && (h - 156.0).abs() < 0.01,
+            "{w}x{h}"
+        );
+    }
 
     const S: GridSpec = GridSpec {
         cell_w: 80,

@@ -14,7 +14,10 @@ pub use config::{
     SCHEMA_VERSION,
 };
 pub use fit::{wallpaper_dest, WallpaperFit};
-pub use geom::{clamp_to_work_areas, grid_dims, snap_size, GridSpec, Rect};
+pub use geom::{
+    cell_for_icon, clamp_to_work_areas, columns_for, grid_dims, icon_for_height, snap_auto_size,
+    snap_size, GridSpec, Rect, AUTO_ROWS, ICON_MAX_DIP, ICON_MIN_DIP, ICON_STEP_DIP,
+};
 pub use items::{
     add_targets, choose_drop_effect, fnv1a64, runas_eligible, DropChoice, ItemRef, ItemTarget,
 };
