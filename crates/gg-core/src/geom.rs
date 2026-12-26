@@ -1,0 +1,180 @@
+//! Rectangles, grid snapping and keeping containers reachable on screen.
+//! All values are physical pixels; callers scale DIP values by the monitor DPI first.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl Rect {
+    pub const fn new(x: i32, y: i32, w: i32, h: i32) -> Self {
+        Self { x, y, w, h }
+    }
+    pub const fn right(&self) -> i32 {
+        self.x + self.w
+    }
+    pub const fn bottom(&self) -> i32 {
+        self.y + self.h
+    }
+    /// Overlapping region, or `None` when the rectangles do not overlap.
+    pub fn intersect(&self, o: &Rect) -> Option<Rect> {
+        let x = self.x.max(o.x);
+        let y = self.y.max(o.y);
+        let r = self.right().min(o.right());
+        let b = self.bottom().min(o.bottom());
+        (r > x && b > y).then(|| Rect::new(x, y, r - x, b - y))
+    }
+}
+
+/// Describes the icon grid inside a container.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GridSpec {
+    pub cell_w: i32,
+    pub cell_h: i32,
+    /// Inner padding on every side of the content area.
+    pub padding: i32,
+    /// Height of the title bar (0 when hidden).
+    pub title_h: i32,
+}
+
+impl GridSpec {
+    /// Smallest container size: one cell plus padding and title.
+    pub fn min_size(&self) -> (i32, i32) {
+        (
+            self.cell_w + 2 * self.padding,
+            self.cell_h + 2 * self.padding + self.title_h,
+        )
+    }
+
+    fn chrome(&self) -> (i32, i32) {
+        (2 * self.padding, 2 * self.padding + self.title_h)
+    }
+}
+
+fn round_div(n: i32, d: i32) -> i32 {
+    (n + d / 2).div_euclid(d)
+}
+
+/// Snap a requested container size. With `snap`, the content area becomes a whole number
+/// of cells (nearest); without it the size is kept. The result is never below `min_size`.
+pub fn snap_size(w: i32, h: i32, spec: &GridSpec, snap: bool) -> (i32, i32) {
+    let (min_w, min_h) = spec.min_size();
+    if !snap {
+        return (w.max(min_w), h.max(min_h));
+    }
+    let (cw, ch) = spec.chrome();
+    let cols = round_div(w - cw, spec.cell_w.max(1)).max(1);
+    let rows = round_div(h - ch, spec.cell_h.max(1)).max(1);
+    (cw + cols * spec.cell_w, ch + rows * spec.cell_h)
+}
+
+/// Number of (columns, rows) of whole cells that fit in a container of this size; at least 1×1.
+pub fn grid_dims(w: i32, h: i32, spec: &GridSpec) -> (u32, u32) {
+    let (cw, ch) = spec.chrome();
+    let cols = ((w - cw) / spec.cell_w.max(1)).max(1);
+    let rows = ((h - ch) / spec.cell_h.max(1)).max(1);
+    (cols as u32, rows as u32)
+}
+
+/// Ensure the container's top `grab_h` strip (its title / drag handle) stays reachable.
+/// If no work area shows at least `grab_h` pixels of that strip's width, the rect is moved
+/// fully inside the nearest work area (size kept, shrunk only if larger than the area).
+pub fn clamp_to_work_areas(r: Rect, areas: &[Rect], grab_h: i32) -> Rect {
+    if areas.is_empty() {
+        return r;
+    }
+    let strip = Rect::new(r.x, r.y, r.w, grab_h.max(1));
+    let reachable = areas
+        .iter()
+        .filter_map(|a| strip.intersect(a))
+        .any(|i| i.w >= grab_h.min(r.w) && i.h >= strip.h.min(grab_h));
+    if reachable {
+        return r;
+    }
+    let dist = |a: &Rect| {
+        let cx = (r.x + r.w / 2).clamp(a.x, a.right());
+        let cy = (r.y + r.h / 2).clamp(a.y, a.bottom());
+        let dx = (cx - (r.x + r.w / 2)) as i64;
+        let dy = (cy - (r.y + r.h / 2)) as i64;
+        dx * dx + dy * dy
+    };
+    let a = areas
+        .iter()
+        .min_by_key(|a| dist(a))
+        .copied()
+        .unwrap_or(areas[0]);
+    let w = r.w.min(a.w);
+    let h = r.h.min(a.h);
+    let x = r.x.clamp(a.x, a.right() - w);
+    let y = r.y.clamp(a.y, a.bottom() - h);
+    Rect::new(x, y, w, h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const S: GridSpec = GridSpec {
+        cell_w: 80,
+        cell_h: 90,
+        padding: 8,
+        title_h: 28,
+    };
+
+    #[test]
+    fn snap_size_rounds_to_cells() {
+        assert_eq!(
+            snap_size(250, 300, &S, true),
+            (16 + 80 * 3, 28 + 16 + 90 * 3)
+        );
+    }
+
+    #[test]
+    fn snap_size_never_below_min() {
+        assert_eq!(snap_size(1, 1, &S, true), S.min_size());
+        assert_eq!(snap_size(1, 1, &S, false), S.min_size());
+        assert_eq!(snap_size(-500, -500, &S, true), S.min_size());
+    }
+
+    #[test]
+    fn freeform_keeps_size() {
+        assert_eq!(snap_size(333, 444, &S, false), (333, 444));
+    }
+
+    #[test]
+    fn grid_dims_basic() {
+        assert_eq!(grid_dims(16 + 80 * 4 + 10, 28 + 16 + 90 * 2, &S), (4, 2));
+        assert_eq!(grid_dims(5, 5, &S), (1, 1));
+    }
+
+    #[test]
+    fn clamp_to_work_areas_offscreen_moves_back() {
+        let area = Rect::new(0, 0, 1920, 1040);
+        let r = clamp_to_work_areas(Rect::new(5000, 300, 400, 300), &[area], 28);
+        assert!(
+            r.x >= 0 && r.right() <= 1920 && r.y >= 0 && r.bottom() <= 1040,
+            "{r:?}"
+        );
+        assert_eq!((r.w, r.h), (400, 300));
+        // Above the top edge: title hidden even though the body is visible.
+        let r = clamp_to_work_areas(Rect::new(100, -200, 400, 300), &[area], 28);
+        assert_eq!(r.y, 0);
+    }
+
+    #[test]
+    fn clamp_to_work_areas_visible_untouched() {
+        let areas = [Rect::new(0, 0, 1920, 1040), Rect::new(1920, 0, 2560, 1400)];
+        let r = Rect::new(1800, 100, 400, 300); // straddles both monitors
+        assert_eq!(clamp_to_work_areas(r, &areas, 28), r);
+    }
+
+    #[test]
+    fn clamp_shrinks_oversized() {
+        let area = Rect::new(0, 0, 800, 600);
+        let r = clamp_to_work_areas(Rect::new(-2000, 0, 1000, 900), &[area], 28);
+        assert_eq!(r, Rect::new(0, 0, 800, 600));
+    }
+}
