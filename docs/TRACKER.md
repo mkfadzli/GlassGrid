@@ -1,17 +1,29 @@
 # GlassGrid — Implementation Tracker
 
-Last updated: 2026-12-26 · Branch: `phase1-poc`
+Last updated: 2026-12-26 · Branch: `phase1-poc` (Phase 2 work continues on the same branch)
 
 ## Phase status
 
 | Phase | Status |
 |---|---|
 | 1 — Technical proof of concept | **Done** — all checks and targets met; see `docs/benchmarks.md` |
-| 2 — Core functionality (multiple containers model, grid engine, drag-and-drop, launching, icons, persistence) | Pending (plan to be written after Phase 1 sign-off) |
+| 2 — Core functionality (multiple containers model, grid engine, drag-and-drop, launching, icons, persistence) | **Done** (pending final review) — see `docs/benchmarks.md` § Phase 2 |
 | 3 — Visual design (themes, customization panel, presets, animations) | Pending |
 | 4 — Advanced desktop integration (multi-monitor, DPI, layouts, context menus, full tray, snapping, hotkeys) | Pending |
 | 5 — Reliability and optimization (crash recovery, backup, safety, accessibility, tests) | Pending |
 | 6 — Production release (installer, upgrade/uninstall tests, docs, artifacts) | Pending |
+
+## Completed (Phase 2)
+- Saved layout: versioned `config.json` (lenient load, atomic save, debounced 500 ms), backups (10 newest + 1/day for 7 days), damaged-file recovery, newer-version files left untouched (read-only run). Portable mode via `portable.flag`.
+- Containers: create (tray or menu), rename, delete (confirmation when not empty; files never touched), positions restored.
+- Drag-and-drop from Explorer and other apps: references only (Link, else Copy, never Move), deduplicated, insert marker.
+- Items: shell icons on a background thread with a disk cache, two-line labels, dimmed when the target is missing.
+- Double-click opens (the launched app comes to the front); item menu: Open, Run as administrator, Open file location, Properties, Remove from container.
+- Drag items to reorder, or to another container (move; Ctrl = copy); wheel scrolling.
+- Tests: `cargo test --workspace`: 67 passed (gg-core 65, gg-win 2).
+
+## Deferred from Phase 2 (planned for later phases)
+- Undo; managed storage; dragging items out of a container to Explorer; the Shift+right-click native shell menu; keyboard navigation; per-item custom icons and labels in the UI; multi-monitor/DPI re-layout.
 
 ## Completed (Phase 1)
 - Cargo workspace: `gg-core` (geometry, grid snap, work-area clamp, wallpaper fit math, blur-source choice; 14 unit tests) and `gg-win`.
@@ -27,6 +39,9 @@ Last updated: 2026-12-26 · Branch: `phase1-poc`
 - None. Explorer restart verified in both host modes.
 
 ## Known issues
+- Working set with 200 icons is 57–64 MB (shared shell DLL pages); private memory 24–27 MB, within the 50 MB target.
+- No visible scroll indicator in long containers (wheel only).
+- A layout rect written with fractional numbers (e.g. `380.0`) is treated as invalid and the container is dropped (a backup is kept).
 - With `--renderer=gpu`, private memory is ≈ 62 MB (GPU driver baseline). Default software renderer: 11.8 MB.
 - Win+D in standard mode: containers reappear ≈ 95 ms after the keypress (brief flicker).
 - Attached mode: no drop shadow (child windows can't be alpha-composited over the desktop; clipped to the rounded shape).
@@ -35,7 +50,7 @@ Last updated: 2026-12-26 · Branch: `phase1-poc`
 - Tray icon uses the stock application icon (GlassGrid icon comes with Phase 3).
 
 ## Test results
-- `cargo test -p gg-core`: 14 passed.
+- `cargo test --workspace`: 67 passed (Phase 2). Phase 1: 14.
 - `cargo clippy --workspace --release -- -D warnings`: clean.
 - Behaviour checks: see `docs/benchmarks.md` § Phase 1 behaviour checks.
 

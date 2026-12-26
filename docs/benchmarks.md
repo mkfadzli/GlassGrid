@@ -14,6 +14,53 @@ All numbers below were measured, not estimated. Method: `benchmarks/measure.ps1`
 | Display | 1 monitor, 2560×1440, 125 % scaling |
 | Build | `cargo build --release` (LTO, codegen-units=1, panic=abort, stripped), Rust 1.99.1 |
 
+## Phase 2 — saved layouts, items and icons (software renderer), 2026-12-26
+
+Same reference system and method. "Demo" uses `--containers=8` (no layout read or written). "Fixture" loads
+`benchmarks/fixtures/phase2-8x25.json` (8 containers × 25 items pointing at `C:\Windows\System32\*.msc` / `*.exe`)
+from a throwaway data folder via `GG_DATA_DIR`; the first run starts with an empty icon cache, the second reuses it.
+Idle sampling begins 3 s after the first frame, by which time all 200 icons have loaded.
+
+| Metric | Target | Demo, 8 empty containers | Fixture, cold icon cache | Fixture, warm icon cache |
+|---|---|---|---|---|
+| Startup (in-process, to first frame) | < 1 s | **164 ms** ✅ | **135 ms** ✅ | **161 ms** ✅ |
+| Startup (wall, launch → first frame) | < 1 s | **260 ms** ✅ | **222 ms** ✅ | **210 ms** ✅ |
+| Icons | — | — | 200 rendered | 200 from cache, 0 rendered |
+| Idle CPU over 60 s | < 0.5 % | **0 ms CPU** ✅ | **0 ms CPU** ✅ | **0 ms CPU** ✅ |
+| Private memory | < 50 MB | **14.3 MB** ✅ | **26.8 MB** ✅ | **24.0 MB** ✅ |
+| Working set | — | 46.6 MB | 64.3 MB | 57.4 MB |
+| Threads | — | 17 | 19 | 19 |
+| Network endpoints | none | **0 TCP / 0 UDP** ✅ | **0 TCP / 0 UDP** ✅ | **0 TCP / 0 UDP** ✅ |
+
+Notes:
+- Icons arrive after the first frame (placeholders first), so startup does not grow with the number of items.
+  With 200 items in one container: `startup_ms=116`, icons complete ≈ 1.1 s later (cold cache).
+- Private memory with 200 icons is ≈ 10–13 MB above the demo run: decoded icon bitmaps plus the shell's
+  icon/thumbnail code. The working set exceeds 50 MB in the fixture runs; most of it is shared shell DLL
+  pages loaded by `IShellItemImageFactory`. The target is measured, as in Phase 1, as private memory.
+- Phase 1 demo numbers for comparison: 105 ms in-process, 211 ms wall, 0 ms idle CPU, 11.8 MB private.
+  The demo run now also starts the icon worker thread, OLE drag-and-drop and the shell, which explains the
+  extra ≈ 2.5 MB private memory and ≈ 50 ms startup.
+
+## Phase 2 behaviour checks
+
+| Check | Result | How verified |
+|---|---|---|
+| Dropping files/shortcuts adds references; the source files stay in place | ✅ drop effect **Link**; a source offering only Move is refused; originals listed unchanged | real OLE drag (scratch files) + directory listing |
+| Duplicate drop | ✅ 0 added | log + saved layout |
+| Real shell icons (.lnk, .url, .exe, folder, .pdf, Store app) | ✅ | screenshot |
+| Icon disk cache | ✅ second launch: 200 from cache, 0 rendered | log |
+| Missing target (file deleted) | ✅ drawn dimmed; Open shows "cannot find the file" balloon; no crash | screenshot + log |
+| Double-click opens; launched app comes to the front | ✅ Notepad foreground; GlassGrid never activated | `GetForegroundWindow` |
+| Item menu | ✅ Run as administrator only for .exe and shortcuts to one; Store app: Open/Remove only | menu enumeration |
+| Open file location / Properties | ✅ Explorer opens with the file selected; Properties dialog opens | Shell window list, `FindWindow` |
+| Reorder, move to another container, release outside | ✅ order saved; moved item keeps its id/icon; outside → no change | saved layout + screenshot |
+| Wheel scrolling with 200 items | ✅ reaches the last row | screenshot |
+| Layout persistence: create, rename, delete, relaunch | ✅ | saved layout + relaunch |
+| Damaged layout | ✅ kept as `config.corrupt-<t>.json`, newest backup used and saved again at once | file listing + log |
+| Layout from a newer version | ✅ app runs read-only; file hash unchanged | `Get-FileHash` before/after |
+| Not verified automatically | UAC prompt for Run as administrator (secure desktop); Ctrl+drag copy (needs a synthetic Ctrl key) | — |
+
 ## Phase 1 final — default configuration (software renderer), 2026-12-26
 
 | Metric | Target | Standard host, 8 containers |
