@@ -3,7 +3,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::time::Instant;
 
-use gg_core::{BlurKind, Rect};
+use gg_core::{BlurKind, Config, ContainerCfg, HostMode, Rect, RendererMode};
 use windows::core::{w, Result};
 use windows::Win32::Foundation::{
     GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM,
@@ -17,8 +17,9 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use crate::container::{self, ContainerSpec};
 use crate::desktop::{self, DesktopWindows, HostKind};
 use crate::render::{Gpu, Renderer};
+use crate::store::{self, Paths, Persist};
 use crate::wallpaper::BlurCache;
-use crate::{probe, startup, tray, util};
+use crate::{manage, probe, startup, tray, util};
 
 const MAIN_CLASS: windows::core::PCWSTR = w!("GlassGridMain");
 const WM_APP_SECOND_INSTANCE: u32 = WM_APP + 2;
@@ -28,45 +29,75 @@ const SPI_SETDESKWALLPAPER_ID: usize = 0x0014;
 /// containers are re-placed again shortly after. One-shot timers: nothing runs while idle.
 const RESURFACE_TIMERS: [(usize, u32); 2] = [(1, 80), (2, 300)];
 
-#[derive(Debug, Clone)]
-pub struct Options {
-    pub host: HostKind,
-    pub blur: BlurKind,
-    pub containers: u32,
+/// Command-line flags. `None` means "use the saved preference".
+#[derive(Debug, Clone, Default)]
+pub struct Cli {
+    pub host: Option<HostKind>,
+    pub blur: Option<BlurKind>,
+    pub renderer: Option<Renderer>,
+    /// `--containers=N`: demo/benchmark layout; the saved layout is neither read nor written.
+    pub demo_containers: Option<u32>,
     pub probe_acrylic: bool,
-    pub renderer: Renderer,
 }
 
-impl Options {
+impl Cli {
     pub fn parse(args: impl Iterator<Item = String>) -> Self {
-        let mut o = Self {
-            host: HostKind::Bottom,
-            blur: BlurKind::Wallpaper,
-            containers: 3,
-            probe_acrylic: false,
-            renderer: Renderer::Software,
-        };
+        let mut o = Self::default();
         for a in args {
             match a.split_once('=') {
-                Some(("--host", "attached")) => o.host = HostKind::Attached,
-                Some(("--host", _)) => o.host = HostKind::Bottom,
-                Some(("--blur", "none")) => o.blur = BlurKind::None,
+                Some(("--host", "attached")) => o.host = Some(HostKind::Attached),
+                Some(("--host", _)) => o.host = Some(HostKind::Bottom),
+                Some(("--blur", "none")) => o.blur = Some(BlurKind::None),
                 Some(("--blur", "acrylic")) => {
                     // Phase 1 finding: DWM acrylic is not rendered on never-active windows.
                     log::warn!(
                         "--blur=acrylic is unsupported for containers; using wallpaper blur"
                     );
-                    o.blur = BlurKind::Wallpaper;
+                    o.blur = Some(BlurKind::Wallpaper);
                 }
-                Some(("--blur", _)) => o.blur = BlurKind::Wallpaper,
-                Some(("--containers", n)) => o.containers = n.parse().unwrap_or(3).clamp(1, 64),
+                Some(("--blur", _)) => o.blur = Some(BlurKind::Wallpaper),
+                Some(("--containers", n)) => {
+                    o.demo_containers = Some(n.parse().unwrap_or(3).clamp(1, 64))
+                }
                 None if a == "--probe-acrylic" => o.probe_acrylic = true,
-                Some(("--renderer", "gpu")) => o.renderer = Renderer::Gpu,
-                Some(("--renderer", _)) => o.renderer = Renderer::Software,
+                Some(("--renderer", "gpu")) => o.renderer = Some(Renderer::Gpu),
+                Some(("--renderer", _)) => o.renderer = Some(Renderer::Software),
                 _ => log::warn!("ignoring unknown argument {a:?}"),
             }
         }
         o
+    }
+}
+
+/// Effective settings for this session: command line over saved preferences.
+#[derive(Debug, Clone)]
+pub struct Options {
+    pub host: HostKind,
+    pub blur: BlurKind,
+    pub renderer: Renderer,
+    pub probe_acrylic: bool,
+}
+
+impl Options {
+    fn resolve(cli: &Cli, prefs: &gg_core::Prefs) -> Self {
+        let host = match prefs.host {
+            HostMode::Standard => HostKind::Bottom,
+            HostMode::Attached => HostKind::Attached,
+        };
+        let blur = match prefs.blur {
+            BlurKind::Acrylic => BlurKind::Wallpaper,
+            b => b,
+        };
+        let renderer = match prefs.renderer {
+            RendererMode::Software => Renderer::Software,
+            RendererMode::Gpu => Renderer::Gpu,
+        };
+        Self {
+            host: cli.host.unwrap_or(host),
+            blur: cli.blur.unwrap_or(blur),
+            renderer: cli.renderer.unwrap_or(renderer),
+            probe_acrylic: cli.probe_acrylic,
+        }
     }
 }
 
@@ -77,7 +108,13 @@ pub struct App {
     pub blur_kind: Cell<BlurKind>,
     pub host: Cell<HostKind>,
     pub desktop: Cell<Option<DesktopWindows>>,
+    /// Runtime window state per container (ids match `config.containers`).
     pub containers: RefCell<Vec<ContainerSpec>>,
+    /// The layout: single source of truth for titles, rects and items.
+    pub config: RefCell<Config>,
+    pub persist: Persist,
+    pub paths: Paths,
+    pub dirty: Cell<bool>,
     pub main: Cell<HWND>,
     pub start: Instant,
     pub first_frame_logged: Cell<bool>,
@@ -290,6 +327,9 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             let ev = (lp.0 & 0xFFFF) as u32;
             if ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU {
                 match tray::show_menu(hwnd, startup::is_enabled(), a.host_label()) {
+                    Ok(tray::CMD_NEW_CONTAINER) => {
+                        a.new_container();
+                    }
                     Ok(tray::CMD_STARTUP) => {
                         let on = !startup::is_enabled();
                         match startup::set_enabled(on) {
@@ -305,6 +345,10 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                     Err(e) => log::error!("tray menu failed: {e}"),
                 }
             }
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == manage::TIMER_SAVE => {
+            a.save_now();
             LRESULT(0)
         }
         WM_TIMER => {
@@ -331,6 +375,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             LRESULT(0)
         }
         WM_DESTROY => {
+            a.save_now();
             tray::remove(hwnd);
             // SAFETY: ends the message loop.
             unsafe { PostQuitMessage(0) };
@@ -360,30 +405,59 @@ fn claim_single_instance() -> bool {
     true
 }
 
-fn default_rects(n: u32) -> Vec<Rect> {
-    let areas = util::work_areas();
-    let wa = areas
+/// The `--containers=N` layout: N empty containers in rows (benchmarks, demos).
+fn demo_config(n: u32) -> Config {
+    let wa = util::work_areas()
         .first()
         .copied()
         .unwrap_or(Rect::new(0, 0, 1920, 1040));
-    // Approximate DIP→px using the primary work area height; containers fix themselves on DPI change.
-    let s = (wa.h as f32 / 1040.0).clamp(1.0, 3.0);
+    let s = util::system_dpi() as f32 / 96.0;
     let (w, h) = ((360.0 * s) as i32, (300.0 * s) as i32);
     let gap = (24.0 * s) as i32;
     let per_row = ((wa.w - gap) / (w + gap)).max(1) as u32;
-    (0..n)
+    let containers = (0..n)
         .map(|i| {
             let (c, r) = ((i % per_row) as i32, (i / per_row) as i32);
-            Rect::new(wa.x + gap + c * (w + gap), wa.y + gap + r * (h + gap), w, h)
+            ContainerCfg {
+                id: u64::from(i) + 1,
+                title: format!("Container {}", i + 1),
+                rect: Rect::new(wa.x + gap + c * (w + gap), wa.y + gap + r * (h + gap), w, h),
+                items: Vec::new(),
+            }
         })
-        .collect()
+        .collect();
+    Config {
+        next_id: u64::from(n) + 1,
+        containers,
+        ..Config::default()
+    }
 }
 
-pub fn run(opts: Options, start: Instant) -> Result<()> {
+pub fn run(cli: Cli, start: Instant) -> Result<()> {
     if !claim_single_instance() {
         log::info!("another instance is running; exiting");
         return Ok(());
     }
+    let paths = store::paths();
+    let (config, persist, notice, fresh, save_now) = match cli.demo_containers {
+        Some(n) => (demo_config(n), Persist::Demo, None, false, false),
+        None => {
+            let st = store::load_startup(&paths, container::min_size_px(util::system_dpi()));
+            let fresh = st.config.is_none();
+            (
+                st.config.unwrap_or_default(),
+                st.persist,
+                st.notice,
+                fresh,
+                st.save_now,
+            )
+        }
+    };
+    let opts = Options::resolve(&cli, &config.prefs);
+    log::info!(
+        "effective options: {opts:?}; layout storage {persist:?} at {}",
+        paths.config.display()
+    );
     // SAFETY: COM on the UI thread (STA), required by Shell/WIC objects.
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
     let gpu = Gpu::new(opts.renderer)?;
@@ -396,7 +470,17 @@ pub fn run(opts: Options, start: Instant) -> Result<()> {
         blur_kind: Cell::new(opts.blur),
         host: Cell::new(opts.host),
         desktop: Cell::new(None),
-        containers: RefCell::new(Vec::new()),
+        containers: RefCell::new(
+            config
+                .containers
+                .iter()
+                .map(|c| ContainerSpec::new(c.id))
+                .collect(),
+        ),
+        config: RefCell::new(config),
+        persist,
+        paths,
+        dirty: Cell::new(false),
         main: Cell::new(HWND::default()),
         start,
         first_frame_logged: Cell::new(false),
@@ -437,16 +521,23 @@ pub fn run(opts: Options, start: Instant) -> Result<()> {
     tray::add(app.main.get());
     app.resolve_host();
     app.rebuild_blur();
-    for (i, r) in default_rects(opts.containers).into_iter().enumerate() {
-        app.containers.borrow_mut().push(ContainerSpec {
-            id: i as u32 + 1,
-            title: format!("Container {}", i + 1),
-            rect: r,
-            hwnd: None,
-            created_as: None,
-        });
-    }
     container::recreate_lost(&app);
+    if fresh && persist == Persist::Normal {
+        let id = app.new_container();
+        if let Some(c) = app.config.borrow_mut().container_mut(id) {
+            c.title = "Apps".into();
+        }
+        if let Some(h) = container::find_hwnd(&app, id) {
+            container::set_title(h, "Apps");
+        }
+    }
+    if save_now {
+        app.dirty.set(true);
+        app.save_now();
+    }
+    if let Some(n) = notice {
+        tray::notify(app.main.get(), "GlassGrid", &n);
+    }
     if opts.probe_acrylic {
         probe::open()?;
     }
@@ -480,7 +571,7 @@ pub fn run(opts: Options, start: Instant) -> Result<()> {
         "ready: host={:?} blur={:?} containers={}",
         app.host.get(),
         app.blur_kind.get(),
-        opts.containers
+        app.containers.borrow().len()
     );
 
     let mut msg = MSG::default();

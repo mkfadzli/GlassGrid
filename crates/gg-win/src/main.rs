@@ -4,10 +4,14 @@
 mod app;
 mod container;
 mod desktop;
+mod dialog;
 mod logger;
+mod manage;
+mod menu;
 mod probe;
 mod render;
 mod startup;
+mod store;
 mod tray;
 mod util;
 mod wallpaper;
@@ -21,7 +25,7 @@ fn main() {
         log::error!("panic: {info}");
         log::logger().flush();
     }));
-    let opts = app::Options::parse(std::env::args().skip(1));
+    let opts = app::Cli::parse(std::env::args().skip(1));
     log::info!("GlassGrid {} starting: {opts:?}", env!("CARGO_PKG_VERSION"));
     if let Err(e) = app::run(opts, start) {
         log::error!("fatal: {e}");

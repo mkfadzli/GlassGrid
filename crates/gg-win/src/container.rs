@@ -30,16 +30,27 @@ const CELL_W_DIP: f32 = 80.0;
 const CELL_H_DIP: f32 = 90.0;
 const PADDING_DIP: f32 = 8.0;
 
-/// Persistent description of a container (survives window re-creation).
+/// Runtime state of a container's window. Title, rect and items live in `App.config`.
 #[derive(Debug, Clone)]
 pub struct ContainerSpec {
-    pub id: u32,
-    pub title: String,
-    /// Window rect in screen pixels.
-    pub rect: Rect,
+    pub id: u64,
     pub hwnd: Option<HWND>,
     /// Host mode the current window was created for.
     pub created_as: Option<HostKind>,
+    /// Vertical scroll offset of the item grid, physical px.
+    #[allow(dead_code)] // used by item scrolling (Phase 2 Task 6)
+    pub scroll: i32,
+}
+
+impl ContainerSpec {
+    pub fn new(id: u64) -> Self {
+        Self {
+            id,
+            hwnd: None,
+            created_as: None,
+            scroll: 0,
+        }
+    }
 }
 
 struct Fonts {
@@ -50,8 +61,8 @@ struct Fonts {
 
 /// Per-window state stored in GWLP_USERDATA.
 struct Win {
-    id: u32,
-    title: String,
+    id: u64,
+    title: RefCell<String>,
     target: RefCell<Option<WindowTarget>>,
     fonts: RefCell<Option<Fonts>>,
     in_size_move: Cell<bool>,
@@ -87,6 +98,43 @@ impl Metrics {
             title_h: self.title,
         }
     }
+}
+
+/// Window size (including the shadow margin) for a grid of `cols` × `rows` cells.
+pub fn size_for_cells(dpi: u32, cols: u32, rows: u32) -> (i32, i32) {
+    let m = Metrics::for_dpi(dpi);
+    let g = m.grid();
+    (
+        g.cell_w * cols as i32 + 2 * g.padding + 2 * m.margin,
+        g.cell_h * rows as i32 + 2 * g.padding + g.title_h + 2 * m.margin,
+    )
+}
+
+/// Smallest window size (one cell), for validating saved layouts.
+pub fn min_size_px(dpi: u32) -> (i32, i32) {
+    size_for_cells(dpi, 1, 1)
+}
+
+pub fn find_hwnd(a: &App, id: u64) -> Option<HWND> {
+    a.containers
+        .borrow()
+        .iter()
+        .find(|c| c.id == id)
+        .and_then(|c| c.hwnd)
+}
+
+pub fn id_of(hwnd: HWND) -> Option<u64> {
+    win_data(hwnd).map(|w| w.id)
+}
+
+pub fn set_title(hwnd: HWND, title: &str) {
+    if let Some(wd) = win_data(hwnd) {
+        *wd.title.borrow_mut() = title.to_string();
+    }
+    let w: Vec<u16> = title.encode_utf16().chain([0]).collect();
+    // SAFETY: our window; the caption is used by accessibility tools and window lists.
+    let _ = unsafe { SetWindowTextW(hwnd, PCWSTR(w.as_ptr())) };
+    render(hwnd);
 }
 
 fn win_data(hwnd: HWND) -> Option<&'static Win> {
@@ -138,10 +186,10 @@ fn to_host_coords(a: &App, r: Rect) -> Rect {
     }
 }
 
-fn create(a: &App, spec: &ContainerSpec) -> Result<HWND> {
+fn create(a: &App, cfg: &gg_core::ContainerCfg) -> Result<HWND> {
     let data = Box::into_raw(Box::new(Win {
-        id: spec.id,
-        title: spec.title.clone(),
+        id: cfg.id,
+        title: RefCell::new(cfg.title.clone()),
         target: RefCell::new(None),
         fonts: RefCell::new(None),
         in_size_move: Cell::new(false),
@@ -160,8 +208,8 @@ fn create(a: &App, spec: &ContainerSpec) -> Result<HWND> {
             None,
         ),
     };
-    let r = to_host_coords(a, spec.rect);
-    let title: Vec<u16> = spec.title.encode_utf16().chain([0]).collect();
+    let r = to_host_coords(a, cfg.rect);
+    let title: Vec<u16> = cfg.title.encode_utf16().chain([0]).collect();
     // SAFETY: class registered; `data` ownership passes to the window (freed in WM_NCDESTROY).
     let hwnd = unsafe {
         CreateWindowExW(
@@ -216,6 +264,10 @@ pub fn recreate_lost(a: &App) {
         .map(|(i, c)| (i, c.clone()))
         .collect();
     for (i, spec) in todo {
+        let Some(cfg) = a.config.borrow().container(spec.id).cloned() else {
+            log::warn!("container {} has no saved layout entry; skipped", spec.id);
+            continue;
+        };
         if let Some(old) = spec.hwnd.filter(|h| desktop::is_alive(*h)) {
             log::info!(
                 "container {} re-created for host {:?}",
@@ -225,7 +277,7 @@ pub fn recreate_lost(a: &App) {
             // SAFETY: our own window; its WM_NCDESTROY clears the spec's hwnd.
             let _ = unsafe { DestroyWindow(old) };
         }
-        let created = create(a, &spec);
+        let created = create(a, &cfg);
         let mut list = a.containers.borrow_mut();
         match created {
             Ok(h) => {
@@ -309,13 +361,16 @@ pub fn invalidate_all(a: &App) {
 }
 
 fn remember_rect(a: &App, hwnd: HWND, r: Rect) {
-    if let Some(c) = a
-        .containers
-        .borrow_mut()
-        .iter_mut()
-        .find(|c| c.hwnd == Some(hwnd))
-    {
-        c.rect = r;
+    let Some(id) = id_of(hwnd) else { return };
+    let changed = match a.config.borrow_mut().container_mut(id) {
+        Some(c) if c.rect != r => {
+            c.rect = r;
+            true
+        }
+        _ => false,
+    };
+    if changed {
+        a.mark_dirty();
     }
 }
 
@@ -376,12 +431,13 @@ fn render(hwnd: HWND) {
         "{cols} × {rows} grid · {}\n\nDrag the title to move.\nDrag an edge to resize (hold Shift for free size).",
         a.host_label()
     );
+    let title = wd.title.borrow().clone();
     let frame = Frame {
         size: t.size,
         margin_px: m.margin as f32,
         dpi_scale: m.scale,
         title_h_px: m.title as f32,
-        title: &wd.title,
+        title: &title,
         body: &body,
     };
     let blur_cache = a.blur.borrow();
@@ -469,6 +525,33 @@ fn hit_test(hwnd: HWND, lp: LPARAM) -> u32 {
         (.., true) => HTBOTTOM,
         _ if ly < m.margin + m.title => HTCAPTION,
         _ => HTCLIENT,
+    }
+}
+
+fn on_context_menu(hwnd: HWND, lp: LPARAM) {
+    let (Some(a), Some(id)) = (app(), id_of(hwnd)) else {
+        return;
+    };
+    let mut pt = POINT {
+        x: (lp.0 & 0xFFFF) as i16 as i32,
+        y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32,
+    };
+    if lp.0 == -1 {
+        // Keyboard-invoked: open at the title.
+        let r = screen_rect(hwnd);
+        pt = POINT {
+            x: r.x + r.w / 4,
+            y: r.y + r.h / 8,
+        };
+    }
+    match crate::menu::container_menu(a.main.get(), pt) {
+        Ok(crate::menu::CMD_RENAME) => a.rename_container(id),
+        Ok(crate::menu::CMD_DELETE) => a.delete_container(id),
+        Ok(crate::menu::CMD_NEW) => {
+            a.new_container();
+        }
+        Ok(_) => {}
+        Err(e) => log::error!("container menu failed: {e}"),
     }
 }
 
@@ -584,6 +667,23 @@ extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
                 );
                 LRESULT(0)
             }
+            // Title-bar right-clicks arrive as WM_NCRBUTTONUP (screen coords); content ones as
+            // WM_RBUTTONUP (client coords). Handle both directly rather than via WM_CONTEXTMENU.
+            WM_NCRBUTTONUP => {
+                on_context_menu(hwnd, lp);
+                LRESULT(0)
+            }
+            WM_RBUTTONUP => {
+                let mut pt = [POINT {
+                    x: (lp.0 & 0xFFFF) as i16 as i32,
+                    y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32,
+                }];
+                MapWindowPoints(Some(hwnd), None, &mut pt);
+                let packed = ((pt[0].y as u16 as isize) << 16) | (pt[0].x as u16 as isize);
+                on_context_menu(hwnd, LPARAM(packed));
+                LRESULT(0)
+            }
+            WM_NCRBUTTONDOWN | WM_RBUTTONDOWN | WM_CONTEXTMENU => LRESULT(0),
             WM_ERASEBKGND => LRESULT(1),
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();

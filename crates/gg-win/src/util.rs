@@ -57,3 +57,9 @@ pub fn work_areas() -> Vec<Rect> {
     }
     v
 }
+
+/// System DPI (the primary monitor's), for sizes chosen before a window exists.
+pub fn system_dpi() -> u32 {
+    // SAFETY: no arguments.
+    unsafe { windows::Win32::UI::HiDpi::GetDpiForSystem() }.max(96)
+}

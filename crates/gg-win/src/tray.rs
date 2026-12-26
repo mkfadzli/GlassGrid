@@ -2,7 +2,8 @@
 use windows::core::{w, Result};
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE,
+    NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, LoadIconW, SetForegroundWindow,
@@ -15,6 +16,7 @@ const TRAY_ID: u32 = 1;
 
 pub const CMD_STARTUP: u32 = 10;
 pub const CMD_EXIT: u32 = 11;
+pub const CMD_NEW_CONTAINER: u32 = 12;
 
 fn data(hwnd: HWND) -> NOTIFYICONDATAW {
     let mut nid = NOTIFYICONDATAW {
@@ -61,6 +63,12 @@ pub fn show_menu(hwnd: HWND, startup_on: bool, host_label: &str) -> Result<u32> 
             windows::core::PCWSTR(label.as_ptr()),
         )?;
         AppendMenuW(m, MF_SEPARATOR, 0, None)?;
+        AppendMenuW(
+            m,
+            MF_STRING,
+            CMD_NEW_CONTAINER as usize,
+            w!("New container"),
+        )?;
         let flags = if startup_on {
             MF_STRING | MF_CHECKED
         } else {
@@ -84,5 +92,26 @@ pub fn show_menu(hwnd: HWND, startup_on: bool, host_label: &str) -> Result<u32> 
         );
         let _ = DestroyMenu(m);
         Ok(cmd.0 as u32)
+    }
+}
+
+/// Show a balloon notification from the tray icon.
+pub fn notify(hwnd: HWND, title: &str, text: &str) {
+    let mut nid = data(hwnd);
+    nid.uFlags = NIF_INFO;
+    nid.dwInfoFlags = NIIF_INFO;
+    for (d, s) in nid
+        .szInfoTitle
+        .iter_mut()
+        .zip(title.encode_utf16().take(63))
+    {
+        *d = s;
+    }
+    for (d, s) in nid.szInfo.iter_mut().zip(text.encode_utf16().take(255)) {
+        *d = s;
+    }
+    // SAFETY: nid fully initialized with the existing icon's id.
+    if !unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) }.as_bool() {
+        log::warn!("tray notification failed: {text}");
     }
 }
