@@ -91,6 +91,14 @@ impl Icons {
 
 /// UI-thread view of icons: GPU bitmaps by (item, px), pixels not yet uploaded, what was
 /// already requested, and which items are missing. Bitmaps are created lazily while drawing.
+/// The available size closest to `want`; on a tie the larger (it scales down more cleanly).
+fn nearest_px(available: &[u32], want: u32) -> Option<u32> {
+    available
+        .iter()
+        .copied()
+        .min_by_key(|&p| (p.abs_diff(want), std::cmp::Reverse(p)))
+}
+
 #[derive(Default)]
 pub struct IconState {
     bitmaps: HashMap<(u64, u32), ID2D1Bitmap1>,
@@ -130,6 +138,7 @@ impl IconState {
         item_id: u64,
         target: &ItemTarget,
         px: u32,
+        request: bool,
     ) -> Option<ID2D1Bitmap1> {
         let key = (item_id, px);
         if let Some(b) = self.bitmaps.get(&key) {
@@ -138,18 +147,35 @@ impl IconState {
         if let Some((w, h, bgra)) = self.pixels.remove(&key) {
             match upload(dc, w, h, &bgra) {
                 Ok(b) => {
+                    self.keep_only_size(item_id, px);
                     self.bitmaps.insert(key, b.clone());
                     return Some(b);
                 }
                 Err(e) => log::error!("icon upload failed for item {item_id}: {e}"),
             }
         }
-        if self.requested.insert(key) {
+        // During a live resize the size changes every few pixels: ask only once it settles.
+        if request && self.requested.insert(key) {
             if let Some(i) = icons {
                 i.request(item_id, target.clone(), px);
             }
         }
-        None
+        // Meanwhile draw the closest size we already have (scaled) instead of a placeholder.
+        let sizes: Vec<u32> = self
+            .bitmaps
+            .keys()
+            .filter(|k| k.0 == item_id)
+            .map(|k| k.1)
+            .collect();
+        nearest_px(&sizes, px).and_then(|p| self.bitmaps.get(&(item_id, p)).cloned())
+    }
+
+    /// The exact size arrived: older sizes of this item are no longer needed.
+    fn keep_only_size(&mut self, item_id: u64, px: u32) {
+        let other = |k: &(u64, u32)| k.0 == item_id && k.1 != px;
+        self.bitmaps.retain(|k, _| !other(k));
+        self.pixels.retain(|k, _| !other(k));
+        self.requested.retain(|k| !other(k));
     }
 
     /// After a GPU device loss: bitmaps are invalid; re-request them (served from disk).
@@ -390,7 +416,20 @@ fn fix_alpha(px: &mut [u8]) {
 
 #[cfg(test)]
 mod tests {
-    use super::{fix_alpha, target_missing};
+    use super::{fix_alpha, nearest_px, target_missing};
+
+    #[test]
+    fn nearest_px_picks_closest() {
+        assert_eq!(nearest_px(&[35, 60], 45), Some(35));
+    }
+    #[test]
+    fn nearest_px_tie_prefers_larger() {
+        assert_eq!(nearest_px(&[40, 50], 45), Some(50));
+    }
+    #[test]
+    fn nearest_px_none_when_empty() {
+        assert_eq!(nearest_px(&[], 45), None);
+    }
     use gg_core::ItemTarget;
 
     fn path(p: &str) -> ItemTarget {

@@ -548,12 +548,13 @@ fn render(hwnd: HWND) {
         .unwrap_or_default();
     let hovered = crate::interact::hovered(hwnd);
     let icon_px = m.px(m.icon_dip((sr.w, sr.h)) as f32) as u32;
+    let request = !wd.in_size_move.get();
     let (icons, missing): (Vec<_>, Vec<bool>) = {
         let mut st = a.icon_state.borrow_mut();
         items
             .iter()
             .map(|(_, _, id, target)| {
-                let bmp = st.bitmap(&t.dc, a.icons.get(), *id, target, icon_px);
+                let bmp = st.bitmap(&t.dc, a.icons.get(), *id, target, icon_px, request);
                 (bmp, st.is_missing(*id))
             })
             .unzip()
