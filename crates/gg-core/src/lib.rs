@@ -8,6 +8,7 @@ pub mod geom;
 pub mod icon_cache;
 pub mod items;
 pub mod layout;
+pub mod selection;
 pub mod store;
 pub mod theme;
 
@@ -27,5 +28,6 @@ pub use items::{
     add_targets, choose_drop_effect, fnv1a64, runas_eligible, DropChoice, ItemRef, ItemTarget,
 };
 pub use layout::{clamp_scroll, move_within, ItemGrid};
+pub use selection::{Arrow, Selection};
 pub use store::{backup_now, backups_to_keep, load, save_atomic, Loaded};
 pub use theme::{luminance, Theme, ThemeId};
