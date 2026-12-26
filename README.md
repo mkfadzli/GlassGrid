@@ -36,6 +36,10 @@ The executable is `target\release\glassgrid.exe` (unsigned).
 - Double-click an item to open it; right-click for Open, Run as administrator, Open file location, Properties and
   Remove from container. Drag items to reorder them or into another container (hold **Ctrl** to copy).
 - Right-click a container's title or empty space to rename or delete it, or to create a new one.
+- Right-click a container and choose **Theme** for one of 9 preset looks (Obsidian Glass, Frosted Clear, Amber
+  Glass, Midnight Blue, Graphite, Arctic White, Smoky Glass, Crimson Glass, Minimal Transparent). The box
+  previews each theme as you move through the list; Escape keeps the old one. **Apply to all containers**
+  gives every box the clicked box's theme.
 - Right-click the tray icon for **New container**, **Start with Windows** and **Exit**.
 - Layout: `%APPDATA%\GlassGrid\config.json` (backups in `backups\`); icon cache: `%LOCALAPPDATA%\GlassGrid\cache\icons`.
   Put an empty `portable.flag` next to the exe to keep everything in `.\data` instead.

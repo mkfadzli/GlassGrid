@@ -14,6 +14,24 @@ All numbers below were measured, not estimated. Method: `benchmarks/measure.ps1`
 | Display | 1 monitor, 2560×1440, 125 % scaling |
 | Build | `cargo build --release` (LTO, codegen-units=1, panic=abort, stripped), Rust 1.99.1 |
 
+## Phase 3 (second slice) — theme presets, 2026-12-26
+Same method and fixture as the first slice (`phase2-8x25`, software renderer, 60 s idle, `-DataDir`).
+All boxes use the default Obsidian Glass theme. Two warm runs (icons from cache):
+
+| Run | Startup in-process / wall | Idle CPU (60 s) | Private | Working set | TCP / UDP |
+|---|---|---|---|---|---|
+| Warm 1 | 163 / 275 ms | 0 ms | 18.7 MB | 53.1 MB | 0 / 0 |
+| Warm 2 | 140 / 205 ms | 0 ms | 19.0 MB | 53.7 MB | 0 / 0 |
+
+Behaviour checks (scratch instance, synthetic input only with the desktop or GlassGrid in front):
+- Nine boxes, one per theme, all distinct; Obsidian Glass identical to the pre-theme look; Minimal
+  Transparent draws no wallpaper blur in the standard host.
+- Theme submenu: the box previews each highlighted theme (pixel-checked in two full passes); Escape
+  restores the saved theme; clicking saves it (in `config.json` after the 500 ms debounce); Apply to all
+  sets every box; themes persist across a restart; the foreground returns to the desktop afterwards.
+- Attached host: clip corners follow each theme's radius. A no-blur theme keeps the wallpaper backdrop
+  there (child windows can't show the desktop through them).
+
 ## Phase 3 (first slice) — icon size follows box height, icon-only, tooltips, 2026-12-26
 Same machine and method as Phase 2. `phase2-8x25` fixture (8 containers × 25 items), software renderer,
 60 s idle window, `benchmarks/measure.ps1 -DataDir …`. The demo-mode run was skipped: it needs the plain
