@@ -1,5 +1,6 @@
 //! Platform-independent GlassGrid logic: geometry, grid layout, wallpaper fit.
 pub mod blur;
+pub mod classify;
 pub mod config;
 pub mod fit;
 pub mod folder;
@@ -11,6 +12,7 @@ pub mod store;
 pub mod theme;
 
 pub use blur::{choose_blur_source, BlurKind};
+pub use classify::{is_app_shortcut, on_clash, Clash, LinkInfo};
 pub use config::{
     parse_config, to_json, Config, ConfigError, ContainerCfg, ContainerKind, HostMode, Prefs,
     RendererMode, SCHEMA_VERSION,
