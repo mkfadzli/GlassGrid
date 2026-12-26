@@ -1,0 +1,673 @@
+# MASTER DEVELOPMENT PROMPT — GlassGrid for Windows 11
+
+## 1. Project objective
+
+Design, develop, test, and package a production-ready Windows 11 desktop organization application called **GlassGrid**.
+
+GlassGrid is a lightweight, highly customizable desktop organization tool that allows users to organize application shortcuts, files, and folders into movable and resizable translucent containers directly on the Windows desktop.
+
+The functional concept is inspired by Stardock Fences, while the visual design must be original, modern, premium, and inspired by macOS glass aesthetics.
+
+Do not reproduce Stardock's proprietary interface, branding, assets, or source code.
+
+The application must provide maximum customization while prioritizing performance, stability, memory efficiency, and a seamless native Windows experience.
+
+## 2. Core development principles
+
+- Rust-first development
+- Minimal CPU, RAM, and GPU consumption
+- Native Windows 11 integration
+- Fast startup
+- No Electron
+- No Chromium-based runtime
+- No unnecessary background processes
+- No mandatory internet connection
+- No telemetry or tracking by default
+- Modular and maintainable architecture
+- Support for future feature expansion
+
+Do not sacrifice performance for visual appearance.
+
+## 3. Visual design direction
+
+Create an original premium desktop interface featuring translucent glass containers.
+
+The design should include:
+
+- Frosted glass backgrounds
+- Adjustable background blur
+- Adjustable transparency
+- Soft shadows
+- Subtle borders
+- Rounded corners
+- Smooth animations
+- Elegant typography
+- Modern context menus
+- Light and dark appearance
+- Windows wallpaper compatibility
+- Optional accent colors
+- Compact and minimal layouts
+
+The result should look like a premium native desktop utility rather than a traditional Windows application.
+
+Avoid excessive gradients, glowing effects, large controls, and visual clutter.
+
+## 4. Desktop container system
+
+Allow the user to create an unlimited number of independent desktop containers, subject to available system resources.
+
+Each container should support:
+
+- Custom name
+- Independent appearance
+- Dragging and repositioning
+- Free resizing
+- Grid-based resizing
+- Collapsing and expanding
+- Minimize and restore
+- Lock position
+- Lock size
+- Duplicate container
+- Hide and show
+- Delete container
+- Individual configuration
+- Optional title bar
+- Optional border
+- Optional background
+- Optional auto-fit to contents
+
+Example containers:
+
+- Engineering Tools
+- Office Applications
+- Development
+- Internet
+- Games
+- Frequently Used
+- Work Projects
+- Utilities
+
+Users must be able to arrange containers anywhere on their desktop.
+
+## 5. Flexible grid and resizing engine
+
+Implement an advanced grid layout engine.
+
+Users should be able to resize containers into virtually any reasonable grid configuration.
+
+Examples:
+
+- 2 × 2
+- 3 × 2
+- 4 × 3
+- 5 × 1
+- 1 × 8
+- 6 × 4
+- Custom grid dimensions
+
+Support two resizing modes:
+
+### Freeform mode
+
+Allow users to drag any container edge or corner to resize it freely.
+
+### Grid snap mode
+
+Automatically snap the container's dimensions to a configurable grid.
+
+Additional requirements:
+
+- Automatic column calculation
+- Automatic row calculation
+- Configurable icon spacing
+- Configurable container padding
+- Automatic icon reflow
+- Optional horizontal or vertical scrolling
+- Configurable icon alignment
+- Snap to desktop edges
+- Snap to other containers
+- Alignment guides
+- Prevention of accidental container overlap
+- Optional overlap when explicitly enabled
+
+Resizing should never distort application icons or introduce unnecessary empty space.
+
+## 6. Shortcut management
+
+Implement native Windows drag-and-drop functionality.
+
+Users must be able to drag items directly from the Windows desktop or File Explorer into GlassGrid containers.
+
+Supported items should include:
+
+- Windows application shortcuts (.lnk)
+- Internet shortcuts (.url)
+- Executable files
+- Microsoft Store application shortcuts where supported
+- Files
+- Folders
+- Documents
+- Network locations
+
+Support the following actions:
+
+- Launch applications
+- Open files and folders
+- Rearrange icons
+- Move items between containers
+- Copy items between containers
+- Remove items
+- Rename display labels
+- Change individual icons
+- Open original file location
+- Open shortcut properties
+- Run as administrator where appropriate
+- Show native Windows context menu where feasible
+
+Preserve shortcut metadata, including arguments, working directories, target paths, and icon information.
+
+### Data safety requirements
+
+Never permanently delete, overwrite, or silently relocate the user's original files or shortcuts.
+
+By default, use references to existing items.
+
+Provide a separate, explicit option to move desktop shortcuts into managed storage when the user wants to remove desktop clutter.
+
+Implement:
+
+- Undo
+- Restore to desktop
+- Collision detection
+- Duplicate detection
+- Confirmation for destructive actions
+- Automatic recovery after unexpected termination
+
+All file operations must be transactional or recoverable wherever practical.
+
+## 7. Icon customization
+
+Provide independent and global icon customization.
+
+Support:
+
+- Automatic extraction of Windows application icons
+- Small, medium, large, and extra-large icons
+- Custom icon sizes
+- Custom PNG, ICO, and supported image icons
+- Icon-only mode
+- Icon with label
+- Configurable label font size
+- Configurable label color
+- Text truncation
+- Optional label wrapping
+- Configurable icon spacing
+- Horizontal and vertical alignment
+- Tooltips
+
+Implement efficient icon caching and avoid repeatedly extracting icons from executables.
+
+## 8. Advanced glass customization
+
+Each container must have its own appearance settings.
+
+Provide real-time preview for:
+
+| Property | Customization |
+|---|---|
+| Transparency | 0–100% |
+| Blur | Off or adjustable where supported |
+| Background color | Custom color |
+| Accent color | Custom color |
+| Corner radius | Adjustable |
+| Border color | Custom color |
+| Border width | Adjustable |
+| Shadow | Adjustable |
+| Title bar | Show or hide |
+| Title alignment | Left, center, right |
+| Font size | Adjustable |
+| Icon size | Adjustable |
+| Icon spacing | Adjustable |
+| Padding | Adjustable |
+
+Include these preset themes:
+
+1. Frosted Clear
+2. Obsidian Glass
+3. Amber Glass
+4. Midnight Blue
+5. Graphite
+6. Arctic White
+7. Smoky Glass
+8. Crimson Glass
+9. Minimal Transparent
+10. Custom
+
+Users must be able to save, rename, export, import, and reuse custom themes.
+
+Where true desktop background blur is unavailable through supported Windows APIs, provide a visually attractive fallback. Do not misrepresent a tinted transparent background as true wallpaper blur.
+
+## 9. Smart desktop organization
+
+Implement optional automated organization features:
+
+- Group shortcuts by application category
+- Group files by extension
+- Sort alphabetically
+- Sort by date added
+- Sort by recent usage
+- Manual sorting
+- Automatic grid arrangement
+- Detect new desktop shortcuts
+- Suggest a suitable container
+- Find duplicate shortcuts
+- Find broken shortcuts
+
+Automation must always be configurable and must not move a user's files without permission.
+
+## 10. Desktop interaction
+
+Containers should behave like integrated desktop components rather than conventional application windows.
+
+Required behavior:
+
+- No taskbar button for individual containers
+- No unnecessary Alt+Tab entries
+- Normal applications must appear above desktop containers
+- Containers must not unnecessarily steal keyboard focus
+- Support Windows Show Desktop behavior where technically feasible
+- Support multi-monitor desktops
+- Support different display resolutions
+- Support mixed DPI scaling
+- Restore correct positions after display reconnection
+- Maintain layouts after Windows Explorer restarts
+- Prevent containers from becoming inaccessible outside the visible desktop
+
+Investigate documented Windows APIs before considering undocumented desktop-hosting techniques.
+
+Any experimental Shell integration must be isolated behind a feature flag and include a stable fallback implementation.
+
+Do not modify Windows Explorer binaries, inject code into Explorer, or depend on unsupported system modifications.
+
+## 11. Advanced features
+
+### Multiple desktop layouts
+
+Allow users to create and switch between named layouts:
+
+- Work
+- Engineering
+- Development
+- Gaming
+- Personal
+- Minimal
+
+Each layout should remember container positions, sizes, themes, grid configurations, and contents.
+
+### Quick hide mode
+
+Provide a configurable keyboard shortcut that instantly hides or restores all containers.
+
+### Compact mode
+
+Allow a container to collapse into a small title bar and expand when clicked.
+
+### Search
+
+Provide fast search across:
+
+- Application names
+- Shortcut names
+- Files
+- Folders
+- Container names
+
+### Layout backup
+
+Support:
+
+- Exporting all settings
+- Importing configurations
+- Automatic local backups
+- Resetting individual containers
+- Restoring previous layouts
+
+## 12. System tray control center
+
+Provide a lightweight Windows system tray icon.
+
+The context menu should include:
+
+- Create new container
+- Manage containers
+- Switch layout
+- Show all containers
+- Hide all containers
+- Lock all containers
+- Unlock all containers
+- Settings
+- Backup and restore
+- Pause application
+- Exit
+
+The tray menu must operate quickly without launching unnecessary processes.
+
+## 13. Settings application
+
+Build a compact and visually polished settings interface.
+
+Include the following sections:
+
+- General
+- Appearance
+- Containers
+- Icons and grid
+- Desktop behavior
+- Keyboard shortcuts
+- Layout profiles
+- Multi-monitor
+- Performance
+- Backup and restore
+- Diagnostics
+- About
+
+The settings application must use the same design language as the desktop containers.
+
+Use a premium, compact desktop design with a clean navigation sidebar, subtle separators, and intuitive controls.
+
+## 14. Technical architecture
+
+Conduct a technical feasibility assessment before choosing the final UI and rendering stack.
+
+Evaluate native Windows technologies accessible from Rust, including:
+
+- windows-rs
+- Win32 API
+- Windows Shell API
+- Windows Composition
+- Desktop Window Manager
+- DirectComposition
+- Direct2D
+- DirectWrite
+- WIC
+- Native Windows drag-and-drop APIs
+
+Select the architecture that provides the best balance of:
+
+- Rendering performance
+- Native integration
+- Memory efficiency
+- Transparency and composition capabilities
+- Maintainability
+- Reliability
+- Accessibility
+
+Prefer a single lightweight application process managing multiple native container windows.
+
+Do not introduce a web runtime merely to simplify frontend development.
+
+### Suggested project structure
+
+```text
+glassgrid/
+├── Cargo.toml
+├── src/
+│   ├── main.rs
+│   ├── app/
+│   ├── desktop/
+│   ├── containers/
+│   ├── grid/
+│   ├── rendering/
+│   ├── shortcuts/
+│   ├── drag_drop/
+│   ├── themes/
+│   ├── settings/
+│   ├── tray/
+│   ├── persistence/
+│   ├── monitors/
+│   ├── diagnostics/
+│   └── platform/
+├── assets/
+├── installer/
+├── tests/
+├── benchmarks/
+├── docs/
+└── README.md
+```
+
+Modify this structure if a better architectural approach is identified.
+
+## 15. Performance engineering
+
+Performance is a primary project requirement.
+
+Implement:
+
+- Event-driven architecture
+- Minimal background polling
+- Efficient GPU-assisted rendering where appropriate
+- Lazy icon loading
+- Icon caching
+- Efficient window creation
+- Optimized repaint regions
+- Debounced configuration writes
+- Asynchronous file operations where appropriate
+- Controlled worker threads
+- Efficient memory allocation
+
+Initial performance targets, to be verified through benchmarking:
+
+| Metric | Target |
+|---|---|
+| Idle CPU usage | Below 0.5% on the reference system |
+| Idle memory usage | Below 50 MB for a basic configuration |
+| Startup time | Below 1 second on the reference system |
+| Animation | Smooth 60 FPS where supported |
+| Drag and resize | Responsive without visible stutter |
+| Network activity | None during normal offline operation |
+
+These are engineering targets, not guaranteed results.
+
+Measure performance using a realistic workspace containing multiple containers and hundreds of shortcuts.
+
+Document actual measurements and investigate significant deviations from the targets.
+
+When reduced motion or performance mode is enabled, disable unnecessary animation and expensive visual effects.
+
+## 16. Persistence and recovery
+
+Persist application settings locally.
+
+Save:
+
+- Container positions
+- Container dimensions
+- Monitor assignments
+- Shortcut references
+- Icon arrangements
+- Theme configurations
+- Layout profiles
+- User preferences
+
+Use a lightweight, versioned persistence format appropriate for the project.
+
+Implement:
+
+- Atomic writes
+- Configuration validation
+- Schema migration
+- Automatic backup
+- Corruption recovery
+- Crash-safe restoration
+- Graceful handling of missing files
+
+Application upgrades must preserve all user configurations.
+
+## 17. Security and privacy
+
+The application must:
+
+- Run without administrator privileges during normal use
+- Avoid requesting unnecessary permissions
+- Operate fully offline
+- Avoid telemetry by default
+- Validate shortcut targets
+- Never automatically execute dropped files
+- Safely handle malformed shortcuts
+- Prevent unsafe path traversal during import
+- Protect configuration integrity
+
+Starting an application with administrator privileges must require an explicit user action and invoke the appropriate Windows elevation mechanism.
+
+## 18. Accessibility
+
+Implement:
+
+- Keyboard navigation
+- Visible focus indicators
+- High-contrast compatibility
+- Adjustable text sizes
+- Reduced motion support
+- Accessible control names
+- Tooltips
+- Standard Windows keyboard interactions
+
+Do not make essential functionality dependent exclusively on mouse gestures.
+
+## 19. Installation and distribution
+
+Produce a professional Windows installer.
+
+Support:
+
+- Windows 11 x64
+- Optional ARM64 build if dependencies permit
+- Clean installation
+- Upgrade without losing settings
+- Optional launch at Windows startup
+- Clean uninstallation
+- Optional preservation of user configurations
+- Portable edition if technically practical
+
+Deliver:
+
+- Windows installer
+- Release executable
+- Portable package, if implemented
+- SHA-256 checksums
+- User guide
+- Release notes
+- Complete source code
+- Build instructions
+
+Document any code-signing requirements and do not claim that unsigned binaries are signed or trusted.
+
+## 20. Development roadmap
+
+### Phase 1 — Technical proof of concept
+
+- Native desktop container
+- Transparent background
+- Desktop positioning
+- Mouse interaction
+- Move and resize
+- Basic desktop integration
+- Performance benchmark
+
+Validate feasibility before proceeding.
+
+### Phase 2 — Core functionality
+
+- Multiple containers
+- Grid layout engine
+- Shortcut drag-and-drop
+- Application launching
+- Icon extraction and caching
+- Local persistence
+
+### Phase 3 — Visual design
+
+- Glass appearance
+- Theme engine
+- Customization panel
+- Theme presets
+- Smooth animations
+- Real-time previews
+
+### Phase 4 — Advanced desktop integration
+
+- Multi-monitor
+- DPI scaling
+- Layout profiles
+- Context menus
+- System tray
+- Desktop snapping
+- Keyboard shortcuts
+
+### Phase 5 — Reliability and optimization
+
+- Crash recovery
+- Backup and restore
+- Shortcut safety validation
+- Memory optimization
+- CPU optimization
+- Accessibility
+- Comprehensive testing
+
+### Phase 6 — Production release
+
+- Installer
+- Upgrade testing
+- Uninstallation testing
+- Documentation
+- Release artifacts
+- Final acceptance testing
+
+## 21. Acceptance testing
+
+Before declaring the application complete, verify:
+
+- [ ] Multiple containers can be created and managed.
+- [ ] Containers can be freely moved and resized.
+- [ ] Custom grid dimensions work.
+- [ ] Desktop shortcuts can be dragged into containers.
+- [ ] Shortcuts launch their correct targets.
+- [ ] Icons can be rearranged between containers.
+- [ ] Original files are not accidentally deleted.
+- [ ] All appearance settings work independently.
+- [ ] Container positions survive application restart.
+- [ ] Layouts survive Windows restart.
+- [ ] Normal applications remain above desktop containers.
+- [ ] Multi-monitor layouts work correctly.
+- [ ] Mixed DPI scaling works.
+- [ ] Explorer restart is handled gracefully.
+- [ ] Corrupted configurations can be recovered.
+- [ ] Upgrade preserves existing configurations.
+- [ ] Uninstallation does not delete original user files.
+- [ ] Performance targets have been measured.
+- [ ] No unexpected network activity occurs.
+- [ ] The production installer has been tested.
+
+## 22. Instructions for Claude
+
+Act as a senior Rust software architect, Windows systems engineer, UI/UX designer, and performance engineer.
+
+Do not immediately generate an entire application without validating the critical Windows desktop integration requirements.
+
+Begin by:
+
+1. Producing a technical feasibility assessment.
+2. Selecting and justifying the rendering architecture.
+3. Identifying technical risks and alternative approaches.
+4. Preparing the implementation roadmap.
+5. Designing the proposed visual interface.
+6. Establishing measurable acceptance criteria.
+7. Implementing the Phase 1 proof of concept.
+
+After validating the proof of concept, proceed systematically through the remaining phases.
+
+Do not use mock functionality, non-functional buttons, placeholder implementations, or fabricated benchmark results in the final production release.
+
+Maintain a project implementation tracker showing completed features, pending features, known issues, test results, and outstanding technical risks.
+
+The final objective is to deliver a genuinely useful, visually stunning, highly customizable, resource-efficient desktop organization application that I can use every day on Windows 11.
